@@ -76,6 +76,9 @@ EXPECTED = {
     # SketchUp 2018 text labels (openskp 1.8.0 leader vectors): one face in "Inner", placed
     # through "Outer", one loose edge at the root, and four texts.
     "text_labels_2018.skp": (1, 0, 0, 1, 1, 0),
+    # Content hidden in SketchUp (Edit > Hide): 6 shown faces on "Layer0" and 7 hidden ones in a
+    # second, hidden object "Layer0 (hidden in SketchUp)", so two objects for one tag.
+    "hidden_in_sketchup_2021.skp": (13, 0, 0, 0, 2, 0),
     # Textured-material fixtures (#30): existing openskp fixtures (colorize material palette + BMP/GIF/TGA/TIFF
     # 2021 single-quad fixtures) plus SDK-written 2017 & 2021 UV/projection/inheritance/cutout fixtures.
     "legacy_textured_colorize_2017.skp": (0, 0, 0, 0, 0, 0),

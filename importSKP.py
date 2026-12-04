@@ -1872,6 +1872,83 @@ def _transform_uv_records(child_uvs, m13, placed_faces):
     return out
 
 
+# SketchUp's own Hide flag (Edit > Hide) on a face, group or component, apart
+# from tags. Content hidden this way is imported, but as hidden objects:
+# buckets keyed by tag name (merged layout, placed copies, world annotations)
+# keep it under the tag's name plus this marker, so it never shares an object
+# with the tag's visible content.
+_HIDDEN_BUCKET = "\x00hidden"
+_HIDDEN_LABEL = "hidden in SketchUp"
+
+
+def _hidden_bucket(layer_name):
+    """The bucket key for ``layer_name``'s content hidden in SketchUp."""
+    return layer_name if layer_name.endswith(_HIDDEN_BUCKET) else layer_name + _HIDDEN_BUCKET
+
+
+def _bucket_layer(key):
+    """``(tag name, hidden in SketchUp)`` for a bucket key."""
+    if key.endswith(_HIDDEN_BUCKET):
+        return key[: -len(_HIDDEN_BUCKET)], True
+    return key, False
+
+
+def _bucket_label(key):
+    """A bucket key as an object label: the tag name, marked when hidden."""
+    layer_name, hidden = _bucket_layer(key)
+    return f"{layer_name} ({_HIDDEN_LABEL})" if hidden else layer_name
+
+
+class _DefinitionFaces:
+    """A definition seen with only some of its faces and edges; every other
+    attribute is the definition's own."""
+
+    def __init__(self, definition, faces, edges):
+        self._definition = definition
+        self.faces = faces
+        self.edges = edges
+
+    def __getattr__(self, name):
+        return getattr(self._definition, name)
+
+
+def _visible_and_hidden_faces(definition, stats):
+    """``(visible, hidden)`` views of ``definition`` for faces hidden in
+    SketchUp: ``(definition, None)`` when none is. ``hidden`` holds the hidden
+    faces and their edges; ``visible`` the other faces and every edge except
+    those only hidden faces use, so those edges don't turn into loose wires.
+    Kept on ``stats`` so each definition is split once and the views (and
+    their ids) live as long as the import."""
+    cache = stats.setdefault("_face_views", {})
+    hit = cache.get(id(definition))
+    if hit is not None and hit[0] is definition:
+        return hit[1], hit[2]
+    faces = definition.faces
+    hidden_ids = {fid for fid, f in faces.items() if getattr(f, "hidden", False)}
+    if not hidden_ids:
+        views = (definition, None)
+    else:
+        def used_edges(fs):
+            return {eid for f in fs for lp in f.loops for eid, _sign in lp}
+
+        visible_faces = {fid: f for fid, f in faces.items() if fid not in hidden_ids}
+        hidden_faces = {fid: f for fid, f in faces.items() if fid in hidden_ids}
+        on_visible = used_edges(visible_faces.values())
+        on_hidden = used_edges(hidden_faces.values())
+        views = (
+            _DefinitionFaces(
+                definition,
+                visible_faces,
+                {eid: e for eid, e in definition.edges.items() if eid not in on_hidden or eid in on_visible},
+            ),
+            _DefinitionFaces(
+                definition, hidden_faces, {eid: e for eid, e in definition.edges.items() if eid in on_hidden}
+            ),
+        )
+    cache[id(definition)] = (definition,) + views
+    return views
+
+
 def _get_local_shape(
     definition, model, stats, shape_cache, visiting, progress=None,
     inherited_material_id=None, inherited_layer="Layer0",
@@ -1913,18 +1990,22 @@ def _get_local_shape(
             return buckets.setdefault(layer_name, {"shapes": [], "colors": [], "uvs": [], "soft": []})
         return buckets.setdefault(layer_name, {"shapes": [], "colors": []})
 
-    own_uvs = [] if track_uvs else None
-    own_soft = [] if track_uvs else None
-    own_shapes, own_colors = _build_own_geometry(
-        definition, model, stats, inherited_material_id, out_face_uvs=own_uvs, out_soft_midpoints=own_soft
-    )
-    if own_shapes:
-        b = bucket(inherited_layer)
-        b["shapes"].extend(own_shapes)
-        b["colors"].extend(own_colors)
-        if track_uvs:
-            b["uvs"].extend(own_uvs)
-            b["soft"].extend(own_soft)
+    visible_def, hidden_def = _visible_and_hidden_faces(definition, stats)
+    for part_def, part_key in ((visible_def, inherited_layer), (hidden_def, _hidden_bucket(inherited_layer))):
+        if part_def is None:
+            continue
+        own_uvs = [] if track_uvs else None
+        own_soft = [] if track_uvs else None
+        own_shapes, own_colors = _build_own_geometry(
+            part_def, model, stats, inherited_material_id, out_face_uvs=own_uvs, out_soft_midpoints=own_soft
+        )
+        if own_shapes:
+            b = bucket(part_key)
+            b["shapes"].extend(own_shapes)
+            b["colors"].extend(own_colors)
+            if track_uvs:
+                b["uvs"].extend(own_uvs)
+                b["soft"].extend(own_soft)
 
     for inst in definition.instances:
         child_def = model.definitions.get(inst.ref_idx)
@@ -1961,7 +2042,8 @@ def _get_local_shape(
             # only doing the more general math when a placement actually
             # needs it.
             placed.transformShape(matrix, False, True)
-            b = bucket(layer_name)
+            # A placement hidden in SketchUp hides everything inside it.
+            b = bucket(_hidden_bucket(layer_name) if inst.hidden else layer_name)
             b["shapes"].append(placed)
             b["colors"].extend(child_colors)
             if track_uvs:
@@ -5224,10 +5306,13 @@ def _collect_world_annotations(
     defs_with_annots=None,
     counter=None,
     stats=None,
+    hidden=False,
 ):
     """Walks ``definition``'s placed scene graph, accumulating ``(texts, dims)``
     in world space per SketchUp tag ``layer_name``, pruning subtrees without
-    annotations and capping at ``_MAX_IMPORTED_ANNOTATIONS`` (#29)."""
+    annotations and capping at ``_MAX_IMPORTED_ANNOTATIONS`` (#29). Below a
+    placement hidden in SketchUp (or with ``hidden``) the key is
+    ``_hidden_bucket(tag)``."""
     from openskp._core import multiply_matrices
 
     if defs_with_annots is None:
@@ -5244,6 +5329,8 @@ def _collect_world_annotations(
                 stats["annotations_capped"] = stats.get("annotations_capped", 0) + 1
             continue
         t_layer = getattr(txt, "layer", "") or layer_name or "Layer0"
+        if hidden:
+            t_layer = _hidden_bucket(t_layer)
         buckets.setdefault(t_layer, ([], []))[0].append((txt, world_m13))
         counter[0] += 1
     for dim in dims:
@@ -5252,6 +5339,8 @@ def _collect_world_annotations(
                 stats["annotations_capped"] = stats.get("annotations_capped", 0) + 1
             continue
         d_layer = getattr(dim, "layer", "") or layer_name or "Layer0"
+        if hidden:
+            d_layer = _hidden_bucket(d_layer)
         buckets.setdefault(d_layer, ([], []))[1].append((dim, world_m13))
         counter[0] += 1
 
@@ -5270,7 +5359,8 @@ def _collect_world_annotations(
         child_layer = inst.layer or layer_name or "Layer0"
         child_m = multiply_matrices(world_m13, inst.matrix) if world_m13 is not None else list(inst.matrix)
         _collect_world_annotations(
-            child, model, annots_by_def, child_m, child_layer, buckets, next_visiting, defs_with_annots, counter, stats
+            child, model, annots_by_def, child_m, child_layer, buckets, next_visiting, defs_with_annots, counter, stats,
+            hidden=hidden or bool(inst.hidden),
         )
 
 
@@ -5494,6 +5584,16 @@ class _HierarchyImport:
         if App.GuiUp:
             obj.ViewObject.Visibility = False
 
+    def _hide_as_in_sketchup(self, obj):
+        """Hides ``obj`` and records that SketchUp's own Hide flag did it (not
+        a tag), in ``SketchUpHidden``."""
+        self._hide(obj)
+        if "SketchUpHidden" not in obj.PropertiesList:
+            obj.addProperty("App::PropertyBool", "SketchUpHidden", "SketchUp",
+                            "Hidden in SketchUp itself (Edit > Hide), apart from its tag")
+        obj.SketchUpHidden = True
+        self.stats["hidden_in_sketchup"] = self.stats.get("hidden_in_sketchup", 0) + 1
+
     def _has_child_instances(self, definition):
         return any(self.model.definitions.get(inst.ref_idx) is not None for inst in definition.instances)
 
@@ -5530,9 +5630,17 @@ class _HierarchyImport:
         self.built_definitions.add(id(definition))
         self.stats["components"] += 1
 
-        geometry = self._geometry(definition, material_key, f"{label} geometry")
+        visible_def, hidden_def = _visible_and_hidden_faces(definition, self.stats)
+        geometry = self._geometry(visible_def, material_key, f"{label} geometry")
         if geometry is not None:
             part.addObject(geometry)
+        if hidden_def is not None:
+            hidden_geometry = self._geometry(hidden_def, material_key, f"{label} geometry ({_HIDDEN_LABEL})")
+            if hidden_geometry is not None:
+                part.addObject(hidden_geometry)
+                # A link to an App::Part draws each child as that child's own
+                # Visibility says, so every link shows this hidden as well.
+                self._hide_as_in_sketchup(hidden_geometry)
         annot_group = None
 
         def ensure_part_annot_group():
@@ -5565,6 +5673,8 @@ class _HierarchyImport:
                 part.addObject(placed)
                 if inst.layer and self.layer_hidden.get(inst.layer, False):
                     self._hide(placed)
+                if inst.hidden:
+                    self._hide_as_in_sketchup(placed)
                 if self.annotations and not _is_type(placed, "App::Link"):
                     try:
                         child = self.model.definitions.get(inst.ref_idx)
@@ -5583,8 +5693,9 @@ class _HierarchyImport:
                                 counter,
                                 self.stats,
                             )
-                            for s_layer, (s_texts, s_dims) in sheared_buckets.items():
-                                hide = bool(inst.hidden) or self.layer_hidden.get(s_layer, False)
+                            for s_key, (s_texts, s_dims) in sheared_buckets.items():
+                                s_layer, s_hidden = _bucket_layer(s_key)
+                                hide = bool(inst.hidden) or s_hidden or self.layer_hidden.get(s_layer, False)
                                 for txt, wm in s_texts:
                                     tobj = _create_draft_text_obj(self.doc, txt, wm, self.stats, force_hidden=hide, view_axes=self.view_axes)
                                     _attach_annotation_obj(self.doc, ensure_part_annot_group, tobj, self.stats, "texts_built")
@@ -5696,9 +5807,10 @@ class _HierarchyImport:
             if not buckets:
                 return None
 
-            def _make_mirrored_tag_obj(layer_name, obj_label):
-                shape, layer_colors = buckets[layer_name]
-                l_uvs, l_soft = uv_layer_map.get(layer_name, ([], []))
+            def _make_mirrored_tag_obj(bucket_key, obj_label):
+                shape, layer_colors = buckets[bucket_key]
+                l_uvs, l_soft = uv_layer_map.get(bucket_key, ([], []))
+                layer_name, hidden_in_skp = _bucket_layer(bucket_key)
                 tag_comp = Part.makeCompound([shape])
                 tag_comp.transformShape(mat_fc, False, True)
                 xf_uvs = _transform_uv_records(l_uvs, inst.matrix, tag_comp.Faces)
@@ -5719,6 +5831,8 @@ class _HierarchyImport:
                     or (layer_name == "Layer0" and inst.layer and self.layer_hidden.get(inst.layer, False))
                 ):
                     self._hide(gobj)
+                if hidden_in_skp:
+                    self._hide_as_in_sketchup(gobj)
                 return gobj
 
             if len(buckets) == 1 and next(iter(buckets)) == "Layer0":
@@ -5727,38 +5841,53 @@ class _HierarchyImport:
             else:
                 obj = self._add("App::Part", "PlacedCopy", f"{label} (mirrored copy)")
                 _set_instance_name_property(obj, inst.name)
-                for layer_name in buckets:
-                    gobj = _make_mirrored_tag_obj(layer_name, f"{label} ({layer_name})")
+                for bucket_key in buckets:
+                    gobj = _make_mirrored_tag_obj(bucket_key, f"{label} ({_bucket_label(bucket_key)})")
                     obj.addObject(gobj)
             self.stats["mirrored_copies"] = self.stats.get("mirrored_copies", 0) + 1
             return obj
 
-        shapes, colors, raw_uvs, raw_soft = [], [], [], []
-        for layer_name, (shape, layer_colors) in buckets.items():
-            shapes.append(shape)
-            colors.extend(layer_colors)
+        def _sheared_copy(keys, copy_label):
+            shapes, colors, raw_uvs, raw_soft = [], [], [], []
+            for layer_name in keys:
+                shape, layer_colors = buckets[layer_name]
+                shapes.append(shape)
+                colors.extend(layer_colors)
+                if tex_ctx is not None:
+                    l_uvs, l_soft = uv_layer_map.get(layer_name, ([], []))
+                    raw_uvs.extend(l_uvs)
+                    raw_soft.extend(l_soft)
+            compound = Part.makeCompound(shapes)
+            compound.transformShape(mat_fc, False, True)
             if tex_ctx is not None:
-                l_uvs, l_soft = uv_layer_map.get(layer_name, ([], []))
-                raw_uvs.extend(l_uvs)
-                raw_soft.extend(l_soft)
-        compound = Part.makeCompound(shapes)
-        compound.transformShape(mat_fc, False, True)
+                xf_uvs = _transform_uv_records(raw_uvs, inst.matrix, compound.Faces)
+                xf_soft = []
+                for sm in raw_soft[:8000]:
+                    mp = mat_fc.multVec(App.Vector(sm[0], sm[1], sm[2]))
+                    xf_soft.append((mp.x, mp.y, mp.z))
+                copy = _create_geometry_object(
+                    self.doc, "PlacedCopy", copy_label, compound, colors, self.stats,
+                    face_uvs=xf_uvs, soft_midpoints=xf_soft,
+                )
+                self.stats["object_face_colors"][copy.Name] = colors
+            else:
+                copy = self._add("Part::Feature", "PlacedCopy", copy_label)
+                copy.Shape = compound
+                self._apply_colors(copy, colors)
+            return copy
+
         copy_label = f"{label} ({reason} copy)"
-        if tex_ctx is not None:
-            xf_uvs = _transform_uv_records(raw_uvs, inst.matrix, compound.Faces)
-            xf_soft = []
-            for sm in raw_soft[:8000]:
-                mp = mat_fc.multVec(App.Vector(sm[0], sm[1], sm[2]))
-                xf_soft.append((mp.x, mp.y, mp.z))
-            obj = _create_geometry_object(
-                self.doc, "PlacedCopy", copy_label, compound, colors, self.stats,
-                face_uvs=xf_uvs, soft_midpoints=xf_soft,
-            )
-            self.stats["object_face_colors"][obj.Name] = colors
+        hidden_keys = [k for k in buckets if _bucket_layer(k)[1]]
+        if not hidden_keys:
+            obj = _sheared_copy(list(buckets), copy_label)
         else:
-            obj = self._add("Part::Feature", "PlacedCopy", copy_label)
-            obj.Shape = compound
-            self._apply_colors(obj, colors)
+            visible_keys = [k for k in buckets if not _bucket_layer(k)[1]]
+            obj = self._add("App::Part", "PlacedCopy", copy_label)
+            if visible_keys:
+                obj.addObject(_sheared_copy(visible_keys, f"{copy_label} geometry"))
+            hidden_copy = _sheared_copy(hidden_keys, f"{copy_label} geometry ({_HIDDEN_LABEL})")
+            obj.addObject(hidden_copy)
+            self._hide_as_in_sketchup(hidden_copy)
         self.stats["sheared_copies"] += 1
         App.Console.PrintWarning(
             f"openskp: {label!r} is placed with a sheared transformation, which a link cannot hold; "
@@ -5800,9 +5929,15 @@ class _HierarchyImport:
             return annot_groups[layer_name]
 
         root = self.model.root
-        geometry = self._geometry(root, None, f"{self.title} geometry")
+        visible_root, hidden_root = _visible_and_hidden_faces(root, self.stats)
+        geometry = self._geometry(visible_root, None, f"{self.title} geometry")
         if geometry is not None:
             layer_group("Layer0").addObject(geometry)
+        if hidden_root is not None:
+            hidden_geometry = self._geometry(hidden_root, None, f"{self.title} geometry ({_HIDDEN_LABEL})")
+            if hidden_geometry is not None:
+                layer_group("Layer0").addObject(hidden_geometry)
+                self._hide_as_in_sketchup(hidden_geometry)
         if self.annotations:
             try:
                 root_texts, root_dims = self.annots_by_def.get(id(root), ((), ()))
@@ -5832,6 +5967,8 @@ class _HierarchyImport:
             layer_group(layer).addObject(placed)
             if self.layer_hidden.get(layer, False):
                 self._hide(placed)
+            if inst.hidden:
+                self._hide_as_in_sketchup(placed)
             if self.annotations and not _is_type(placed, "App::Link"):
                 try:
                     child = self.model.definitions.get(inst.ref_idx)
@@ -5850,8 +5987,9 @@ class _HierarchyImport:
                             counter,
                             self.stats,
                         )
-                        for s_layer, (s_texts, s_dims) in sheared_buckets.items():
-                            hide = self.layer_hidden.get(s_layer, False)
+                        for s_key, (s_texts, s_dims) in sheared_buckets.items():
+                            s_layer, s_hidden = _bucket_layer(s_key)
+                            hide = bool(inst.hidden) or s_hidden or self.layer_hidden.get(s_layer, False)
                             for txt, wm in s_texts:
                                 tobj = _create_draft_text_obj(self.doc, txt, wm, self.stats, force_hidden=hide, view_axes=self.view_axes)
                                 _attach_annotation_obj(self.doc, lambda l=s_layer: tag_annotations_group(l), tobj, self.stats, "texts_built")
@@ -6089,7 +6227,7 @@ def import_skp(
     stats = {
         "faces_built": 0, "faces_skipped": 0, "placements": 0,
         "edge_runs_built": 0, "edge_runs_skipped": 0, "arcs_built": 0,
-        "hidden_layers": 0, "merged": bool(merge),
+        "hidden_layers": 0, "hidden_in_sketchup": 0, "merged": bool(merge),
         "layout": layout_name, "layout_reason": layout_reason,
         "auto_merged": auto_merged,
         "make_solids": bool(solids), "solids_built": 0, "faces_left_open": 0,
@@ -6290,6 +6428,8 @@ def import_skp(
             common += f" ({stats['annotation_failures']} annotation failures)"
     if unread_root_entities > 0:
         common += f"; {unread_root_entities} unread root entities"
+    if stats.get("hidden_in_sketchup"):
+        common += f"; {stats['hidden_in_sketchup']} objects hidden as in SketchUp"
     if merge:
         print(
             f"openskp: {built} unique definitions built in {time.time() - t0:.1f}s {common}, "
@@ -6336,29 +6476,42 @@ def _import_merged(doc, model, stats, progress, annotations=False, skp_parsed=No
     # checkable headlessly under freecadcmd/CI, where ViewObject doesn't
     # exist at all - not just "assume the GUI path works."
     stats["layer_face_colors"] = {}
-    for layer_name, (shape, colors) in root_buckets.items():
+    for bucket_key, (shape, colors) in root_buckets.items():
+        layer_name, hidden_in_skp = _bucket_layer(bucket_key)
+        obj_label = _bucket_label(bucket_key)
         base_name = "".join(c if c.isalnum() else "_" for c in layer_name) or "Layer"
+        if hidden_in_skp:
+            base_name += "_hidden"
         if root_uv_map is not None:
-            l_uvs, l_soft = root_uv_map.get(layer_name, ([], []))
+            l_uvs, l_soft = root_uv_map.get(bucket_key, ([], []))
             obj = _create_geometry_object(
-                doc, f"SketchUpImport_{base_name}", layer_name, shape, colors, stats,
+                doc, f"SketchUpImport_{base_name}", obj_label, shape, colors, stats,
                 face_uvs=l_uvs, soft_midpoints=l_soft,
             )
-            stats["layer_face_colors"][layer_name] = colors
-            if App.GuiUp and layer_hidden.get(layer_name, False):
+            stats["layer_face_colors"][obj_label] = colors
+            if App.GuiUp and layer_hidden.get(layer_name, False) and not hidden_in_skp:
                 obj.ViewObject.Visibility = False
                 stats["hidden_layers"] += 1
         else:
             obj = doc.addObject("Part::Feature", f"SketchUpImport_{base_name}")
-            obj.Label = layer_name
+            obj.Label = obj_label
             obj.Shape = shape
-            stats["layer_face_colors"][layer_name] = colors
+            stats["layer_face_colors"][obj_label] = colors
             if App.GuiUp:
                 if len(colors) == len(shape.Faces):
                     obj.ViewObject.DiffuseColor = colors
-                if layer_hidden.get(layer_name, False):
+                if layer_hidden.get(layer_name, False) and not hidden_in_skp:
                     obj.ViewObject.Visibility = False
                     stats["hidden_layers"] += 1
+        if hidden_in_skp:
+            # Its label names the tag plus "(hidden in SketchUp)"; export reads
+            # the tag from SketchUpLayer.
+            _set_layer_property(obj, layer_name)
+            _HierarchyImport._hide(obj)
+            obj.addProperty("App::PropertyBool", "SketchUpHidden", "SketchUp",
+                            "Hidden in SketchUp itself (Edit > Hide), apart from its tag")
+            obj.SketchUpHidden = True
+            stats["hidden_in_sketchup"] = stats.get("hidden_in_sketchup", 0) + 1
 
     if annotations:
         try:
@@ -6380,16 +6533,19 @@ def _import_merged(doc, model, stats, progress, annotations=False, skp_parsed=No
                 counter,
                 stats,
             )
-            for layer_name, (t_items, d_items) in annot_buckets.items():
+            for bucket_key, (t_items, d_items) in annot_buckets.items():
                 if not t_items and not d_items:
                     continue
-                hide = layer_hidden.get(layer_name, False)
+                layer_name, hidden_in_skp = _bucket_layer(bucket_key)
+                hide = hidden_in_skp or layer_hidden.get(layer_name, False)
                 agrp = None
 
                 def ensure_agrp():
                     nonlocal agrp
                     if agrp is None:
                         grp_label = "Annotations" if layer_name == "Layer0" else f"Annotations ({layer_name})"
+                        if hidden_in_skp:
+                            grp_label += f" ({_HIDDEN_LABEL})"
                         agrp = _make_annotations_group(doc, grp_label, layer_name=layer_name)
                         if hide:
                             _hide_annotation_obj(agrp)
@@ -6404,7 +6560,7 @@ def _import_merged(doc, model, stats, progress, annotations=False, skp_parsed=No
         except Exception as exc:
             _record_annotation_failure(stats, exc)
 
-    stats["layers"] = len(root_buckets)
+    stats["layers"] = len({_bucket_layer(k)[0] for k in root_buckets})
     return len(shape_cache)
 
 

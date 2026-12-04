@@ -229,6 +229,31 @@ def main():
         _check_bounds("solids", drawn, VISIBLE_BOUNDS_IN, mm)
         lines.append(f"solids: the view draws {drawn} mm, the same")
 
+        # Content hidden in SketchUp (Edit > Hide): MixedFacesDef has a shown face
+        # at z = 1 in and a hidden one at z = 6 in, and both of its links move it
+        # without rotating. Each link draws only the flat shown face.
+        from pivy import coin
+
+        hid_doc = App.newDocument("HiddenInSketchUp")
+        importSKP.import_skp(os.path.join(TESTS, "fixtures", "hidden_in_sketchup_2021.skp"), hid_doc, merge=False)
+        hidden_objs = [o for o in hid_doc.Objects if getattr(o, "SketchUpHidden", False)]
+        assert hidden_objs and all(not o.ViewObject.Visibility for o in hidden_objs), [
+            (o.Label, o.ViewObject.Visibility) for o in hidden_objs
+        ]
+        view = _show(hid_doc, "hidden_in_sketchup")
+        region = view.getViewer().getSoRenderManager().getViewportRegion()
+        for link_label in ("MixedCopyA", "MixedCopyB"):
+            link = next(o for o in hid_doc.Objects if o.TypeId == "App::Link" and o.Label == link_label)
+            action = coin.SoGetBoundingBoxAction(region)
+            action.apply(link.ViewObject.RootNode)
+            box = action.getBoundingBox()
+            lo, hi = box.getMin().getValue(), box.getMax().getValue()
+            depth = hi[2] - lo[2]
+            assert not box.isEmpty() and depth < 1e-3, (
+                f"{link_label} draws {depth:.2f} mm deep: its component's hidden face is shown"
+            )
+        lines.append("hidden in SketchUp: hidden objects are hidden, links draw only the shown face")
+
         # ImportAssemblies (#22): Table and Table (Red) become Assembly::AssemblyObject,
         # leaf parts stay App::Part, the 3D view draws the same extent, and the Assembly
         # workbench activates the imported assembly cleanly.
