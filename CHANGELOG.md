@@ -7,8 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- chore: vendor openskp 1.8.0. Text labels with a leader are placed where SketchUp shows them (the leader is a vector from the anchor; labels that follow the view use the saved camera); exported files each get their own GUID and open with OpenSKP's start view; SketchUp 3 files open
-- feat(import): faces, groups and components hidden in SketchUp (Edit > Hide) import as hidden objects in every layout, marked `SketchUpHidden`; nothing is left out
+## [0.5.0] - 2026-12-04
+
+- chore: vendor openskp 1.8.0. Text labels with a leader are placed where SketchUp shows them (the leader is a vector from the anchor; labels that follow the view use the saved camera); exported files each get their own GUID and open with OpenSKP's start view; SketchUp 3 files open (#47)
+- feat(import): faces, groups and components hidden in SketchUp (Edit > Hide) import as hidden objects in every layout, marked `SketchUpHidden`; nothing is left out (#48)
 
 ## [0.4.0] - 2026-11-26
 
