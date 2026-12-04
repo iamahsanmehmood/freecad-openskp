@@ -663,7 +663,9 @@ def check_text_labels_follow_their_leader():
             for body, (label_in, anchor_in) in want.items():
                 obj = texts[body]
                 assert obj.SketchUpAnnotationKind == "leader_text", (merge, body, obj.SketchUpAnnotationKind)
-                _assert_vec_in(obj.getGlobalPlacement().Base, label_in, tol=0.05, label=f"{body} (merge={merge})")
+                # All four are root texts in world space (SketchUp 2018 keeps a label attached
+                # to a vertex inside a component at the root), so Placement is world placement.
+                _assert_vec_in(obj.Placement.Base, label_in, tol=0.05, label=f"{body} (merge={merge})")
                 _assert_vec_in(obj.SketchUpAnchorPoint, anchor_in, tol=0.05, label=f"{body} anchor (merge={merge})")
         finally:
             App.closeDocument(doc.Name)
