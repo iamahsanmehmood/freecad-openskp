@@ -651,12 +651,8 @@ def check_hidden_in_sketchup():
             links = {o.Label: o for o in doc.Objects if o.TypeId == "App::Link"}
             for name in visible_links:
                 assert links[name].Visibility and not getattr(links[name], "SketchUpHidden", False), name
-            # A link shows its component's hidden face hidden too.
-            mixed_hidden = next(o for o in geometry if o.Label.startswith("MixedFacesDef"))
-            for name in ("MixedCopyA", "MixedCopyB"):
-                assert links[name].isElementVisible(mixed_hidden.Name) == 0, (
-                    name, links[name].isElementVisible(mixed_hidden.Name)
-                )
+            # That links draw a component's hidden face hidden too is checked in the
+            # GUI (tests/gui_hierarchy.py), where there is a view to draw it.
 
             # Nothing is dropped: export writes every face and placement back.
             out = os.path.join(FIXTURES_DIR, "_hidden_roundtrip_tmp.skp")

@@ -5479,7 +5479,6 @@ class _HierarchyImport:
         self.annotations = bool(annotations)
         self.layer_hidden = {layer.name: layer.hidden for layer in model.layers}
         self.parts = {}  # (id(definition), effective inherited material) -> App::Part / AssemblyObject
-        self.hidden_children = {}  # component Name -> names of its geometry hidden in SketchUp
         self.built_definitions = set()  # id(definition)
         self.paint_memo = {}
         self.back_paint_memo = {}
@@ -5639,8 +5638,9 @@ class _HierarchyImport:
             hidden_geometry = self._geometry(hidden_def, material_key, f"{label} geometry ({_HIDDEN_LABEL})")
             if hidden_geometry is not None:
                 part.addObject(hidden_geometry)
+                # A link to an App::Part draws each child as that child's own
+                # Visibility says, so every link shows this hidden as well.
                 self._hide_as_in_sketchup(hidden_geometry)
-                self.hidden_children.setdefault(part.Name, []).append(hidden_geometry.Name)
         annot_group = None
 
         def ensure_part_annot_group():
@@ -5769,11 +5769,6 @@ class _HierarchyImport:
                 return None
             obj = self._add("App::Link", "Link", label)
             obj.LinkedObject = target
-            for child_name in self.hidden_children.get(target.Name, ()):
-                try:
-                    obj.setElementVisible(child_name, False)
-                except Exception:
-                    pass  # the child's own Visibility still says hidden
             placement, scale = split
             obj.Placement = placement
             if any(abs(v - 1.0) > 1e-12 for v in scale):
