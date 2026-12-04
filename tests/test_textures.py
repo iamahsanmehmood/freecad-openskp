@@ -213,6 +213,7 @@ def _doc_snapshot(doc, stats):
                 "type_id": o.TypeId,
                 "props": props,
                 "has_proxy": getattr(o, "Proxy", None) is not None and not getattr(o, "SketchUpAnnotationKind", ""),
+                "is_text": getattr(o, "SketchUpAnnotationKind", "") in ("leader_text", "point_text"),
                 "skp_layer": getattr(o, "SketchUpLayer", None),
                 "skp_inst_name": getattr(o, "SketchUpInstanceName", None),
                 "visibility": getattr(o, "Visibility", None),
@@ -229,6 +230,16 @@ def _doc_snapshot(doc, stats):
         for k, v in sorted(face_colors.items())
     }
     return objs, norm_colors
+
+
+def _without_text_placements(snap):
+    """``snap`` without the placements of text annotations. Since openskp 1.8.0 a
+    text's leader is read as a vector from its anchor, and the importer places the
+    label at anchor + leader as SketchUp does (checked against SketchUp in
+    test_annotations.check_text_labels_follow_their_leader); the pinned baseline
+    still puts it at the leader value itself. Everything else must still match."""
+    objs, colors = snap
+    return [dict(o, placement=None) if o["is_text"] else o for o in objs], colors
 
 
 def _load_main_importskp_if_available(tmp_dir: str):
@@ -327,7 +338,7 @@ def check_off_identical_to_main():
                         try:
                             main_mod.import_skp(fpath, doc_main, **kw)
                             snap_main = _doc_snapshot(doc_main, main_mod.last_import_stats)
-                            assert snap_def == snap_main, (
+                            assert _without_text_placements(snap_def) == _without_text_placements(snap_main), (
                                 f"{fname} ({layout_label}): off import differs from {main_ref}"
                             )
                             compared_to_main += 1
@@ -650,13 +661,15 @@ def check_deduplication_uvs_formats_and_colorize():
         # open_existing replays textured materials via add_texture_material (plain defaults,
         # writing alpha 255 since openskp#628); restore the source fixture's exact colorize
         # flags, paint colours, and transparency!
-        pat_head = bytes([255, 255, 255, 255, 0, 255, 255, 255, 255]) + b"\xff\xfe\xff\x00" + struct.pack("<II", 1, 0)
+        # The 9 colour bytes before this tail hold the texture's average colour since
+        # openskp 1.8.0 (white before), so match on the fixed tail and step back 9.
+        pat_tail = b"\xff\xfe\xff\x00" + struct.pack("<II", 1, 0)
         mbuf = bytes(b._material_writer.buf)
-        assert mbuf.count(pat_head) == 4
+        assert mbuf.count(pat_tail) == 4
         pos = 0
         patched = bytearray()
         for src_m in orig_col.materials:
-            j = mbuf.index(pat_head, pos)
+            j = mbuf.index(pat_tail, pos + 9) - 9
             patched.extend(mbuf[pos:j])
             cr, cg, cb_v, ca = src_m.color
             use_op = 1 if src_m.transparency < 1.0 - 1e-6 else 0
@@ -666,7 +679,7 @@ def check_deduplication_uvs_formats_and_colorize():
                 + b"\xff\xfe\xff\x00"
                 + struct.pack("<IIdB", 2 if src_m.colorized else 1, int(src_m.colorize_type or 0), stored_op, use_op)
             )
-            pos = j + len(pat_head) + 9
+            pos = j + 9 + len(pat_tail) + 9
         patched.extend(mbuf[pos:])
         b._material_writer.buf = patched
         for idx, mname in enumerate(("plain", "tint", "shift", "tint_half")):
