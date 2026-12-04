@@ -28,10 +28,13 @@ Example::
 from __future__ import annotations
 
 import json
+import logging
 import os
 from typing import Any, Dict
 
-from .glb import _primitive_to_trimesh
+from .glb import _GltfMaterialCache, _primitive_to_trimesh
+
+logger = logging.getLogger(__name__)
 
 
 def _gltf_matrix_to_numpy_mm(m):
@@ -140,10 +143,20 @@ def export(
     # texture as well as a PNG or JPEG one, so keep those in the scene (it would
     # otherwise drop them) and let the GLB carry them re-encoded.
     scene_obj = _instanced_scene_mod.build_instanced_scene(
-        parsed, original_textures=textures, unpainted_faces=unpainted_faces
+        parsed,
+        original_textures=textures,
+        unpainted_faces=unpainted_faces,
+        _bake_colorized_textures=textures,
     )
 
     trimesh_scene = trimesh.Scene()
+    material_cache = _GltfMaterialCache(
+        scene_obj.gltf_materials,
+        scene_obj.textures,
+        textures,
+        log=logger,
+        bake_colorized=False,
+    )
 
     # Each mesh resource's primitives become named trimesh geometries,
     # added directly to scene.geometry (bypassing add_geometry's own
@@ -155,7 +168,7 @@ def export(
         for i, prim in enumerate(res.primitives):
             name = f"{res.id}_{i}"
             trimesh_scene.geometry[name] = _primitive_to_trimesh(
-                prim, scene_obj.gltf_materials, scene_obj.textures, textures
+                prim, scene_obj.gltf_materials, scene_obj.textures, textures, material_cache
             )
             names.append(name)
         geometry_names[res.id] = names

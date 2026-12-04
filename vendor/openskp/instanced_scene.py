@@ -25,7 +25,7 @@ import re
 import time
 from array import array
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import _core
 from ._curves import _prepare_definition_curves, _solve_run_arc
@@ -34,6 +34,7 @@ from ._face_groups import (
     build_local_face_groups,
     resolve_color,
     resolve_material,
+    resolve_transparency,
     unpainted_style_colors,
 )
 from .errors import SkpParseError
@@ -190,6 +191,12 @@ class InstancedNode:
     properties: Dict[str, str] = field(default_factory=dict)
     # See openskp.scene.InstanceNode.attribute_dictionaries.
     attribute_dictionaries: Dict[str, Dict[str, str]] = field(default_factory=dict)
+    # Whether this placement itself is hidden (SketchUp's "Hide" on this
+    # placement, not a tag/layer visibility toggle), matching
+    # Instance.hidden. False for the root; None when unset or on a scene
+    # read back with from_fragments, whose format carries no per-instance
+    # visibility.
+    hidden: Optional[bool] = None
     mesh_resource_id: Optional[str] = None
     curve_resource_id: Optional[str] = None
     children: List["InstancedNode"] = field(default_factory=list)
@@ -285,6 +292,9 @@ def build_instanced_scene(
     original_textures: bool = False,
     unpainted_faces: str = "style",
     include_curve_sets: bool = True,
+    include_hidden: bool = False,
+    *,
+    _bake_colorized_textures: bool = True,
 ) -> InstancedScene:
     """Build an instanced scene from already-parsed raw data.
 
@@ -366,9 +376,11 @@ def build_instanced_scene(
         material_name: Optional[str] = None,
         colorized: bool = False,
         colorize_type: int = 0,
+        avg_rgb: Optional[Tuple[int, int, int]] = None,
     ) -> int:
         effective_colorized = bool(colorized) and texture_index is not None
         effective_colorize_type = int(colorize_type) if effective_colorized else 0
+        effective_avg_rgb = avg_rgb if effective_colorized else None
         key = (
             color,
             double_sided,
@@ -377,6 +389,7 @@ def build_instanced_scene(
             material_name,
             effective_colorized,
             effective_colorize_type,
+            effective_avg_rgb,
         )
         if key in color_to_material_index:
             return color_to_material_index[key]
@@ -396,9 +409,13 @@ def build_instanced_scene(
             # A colourized copy shares its source material's image untinted;
             # baseColorFactor is the target colour to re-tint it toward
             # (colorize_type 0 = hue shift, 1 = greyscale then tint).
-            mat_dict["extras"] = {
-                "sketchup": {"colorized": True, "colorize_type": effective_colorize_type}
+            skp_extras: Dict[str, Any] = {
+                "colorized": True,
+                "colorize_type": effective_colorize_type,
             }
+            if effective_avg_rgb is not None:
+                skp_extras["avg_color"] = list(effective_avg_rgb)
+            mat_dict["extras"] = {"sketchup": skp_extras}
         if double_sided:
             mat_dict["doubleSided"] = True
         # See scene.py's get_material_index for why: BLEND for genuinely
@@ -414,19 +431,40 @@ def build_instanced_scene(
 
     mesh_resources: List[InstancedMeshResource] = []
     resource_id_by_key: Dict[str, str] = {}
-    face_layer_summary_cache: Dict[Any, Tuple[Optional[str], Optional[str]]] = {}
+    tex_id_by_obj: Dict[int, Tuple[bytes, int]] = {}
+    tex_id_by_bytes: Dict[bytes, int] = {}
 
-    def _face_layer_summary(def_id: Any) -> Tuple[Optional[str], Optional[str]]:
+    def byte_content_key(data: bytes) -> int:
+        obj_id = id(data)
+        cached = tex_id_by_obj.get(obj_id)
+        if cached is not None and cached[0] is data:
+            return cached[1]
+        idx = tex_id_by_bytes.get(data)
+        if idx is None:
+            idx = len(tex_id_by_bytes)
+            tex_id_by_bytes[data] = idx
+        tex_id_by_obj[obj_id] = (data, idx)
+        return idx
+
+    def resolve_face_tag_color(layer_id: Any) -> Optional[Tuple[int, int, int]]:
+        fname = layer_id_to_name.get(layer_id, "") if layer_id else ""
+        if fname and fname != "Layer0":
+            return get_layer_color(fname)
+        return None
+
+    face_layer_summary_cache: Dict[Any, Tuple[Optional[str], bool]] = {}
+
+    def _face_layer_summary(def_id: Any) -> Tuple[Optional[str], bool]:
         hit = face_layer_summary_cache.get(def_id)
         if hit is not None or def_id in face_layer_summary_cache:
             return hit  # type: ignore[return-value]
         d = defs_dict.get(def_id)
         if d is None or not d["builder"].faces:
-            res: Tuple[Optional[str], Optional[str]] = (None, None)
+            res: Tuple[Optional[str], bool] = (None, False)
             face_layer_summary_cache[def_id] = res
             return res
-        counts: Dict[Any, int] = {}
         all_same = True
+        has_untagged = False
         common_name: Optional[str] = None
         for f in d["builder"].faces.values():
             lid = f.get("layer")
@@ -434,18 +472,14 @@ def build_instanced_scene(
             if fname == "Layer0":
                 fname = ""
             if fname:
-                counts[lid] = counts.get(lid, 0) + 1
                 if common_name is None:
                     common_name = fname
                 elif fname != common_name:
                     all_same = False
             else:
                 all_same = False
-        uniform_layer = common_name if all_same else None
-        majority_layer = (
-            layer_id_to_name.get(max(counts, key=counts.get)) if counts else None
-        )
-        res = (uniform_layer, majority_layer)
+                has_untagged = True
+        res = (common_name if all_same else None, has_untagged)
         face_layer_summary_cache[def_id] = res
         return res
 
@@ -460,32 +494,66 @@ def build_instanced_scene(
         has no face geometry of its own.
 
         Identity of a mesh resource: (definition, effective fallback color,
-        inherited material name) - the ONLY inputs that can change what
+        inherited material name, opacity, colorize state, texture bytes and
+        tile scale) - every input that can change what
         ``_face_groups.build_local_face_groups`` produces for this
-        definition. Caching on the definition id alone would be wrong: the
-        same definition renders differently depending on the layer/paint
-        context it's placed in, and merging those would silently repaint
-        geometry. The material name is needed on top of the colour because
-        two painted materials can share a colour but differ in texture or
-        transparency.
+        definition. Caching on definition + colour + name alone would still
+        collide when two materials share a name and RGB (for example, distinct
+        VFF material folders with the same display name) yet differ in texture
+        image, tile size, or transparency.
         """
         d = defs_dict.get(def_id)
         if d is None or not d["builder"].faces:
             return None
 
+        face_tag_color_fn: Optional[Callable[[Any], Optional[Tuple[int, int, int]]]] = None
+        color_part: str
         if inherited_color is not None:
             fallback_color = fallback_back_color = inherited_color
+            color_part = f"{fallback_color[0]},{fallback_color[1]},{fallback_color[2]}"
         elif style_colors is not None:
             fallback_color, fallback_back_color = style_colors
+            color_part = f"{fallback_color[0]},{fallback_color[1]},{fallback_color[2]}"
+            if fallback_back_color != fallback_color:
+                color_part += f"/{fallback_back_color[0]},{fallback_back_color[1]},{fallback_back_color[2]}"
         else:
-            _, majority_layer = _face_layer_summary(def_id)
-            color_layer = majority_layer if majority_layer is not None else layer
+            uniform_layer, has_untagged = _face_layer_summary(def_id)
+            color_layer = uniform_layer if uniform_layer is not None else layer
             fallback_color = fallback_back_color = get_layer_color(color_layer)
-        key = f"{def_id}|{fallback_color[0]},{fallback_color[1]},{fallback_color[2]}"
-        if fallback_back_color != fallback_color:
-            key += f"/{fallback_back_color[0]},{fallback_back_color[1]},{fallback_back_color[2]}"
+            if inherited_material is None:
+                face_tag_color_fn = resolve_face_tag_color
+            color_part = (
+                f"{fallback_color[0]},{fallback_color[1]},{fallback_color[2]}"
+                if (has_untagged or uniform_layer is not None or inherited_material is not None)
+                else "tags"
+            )
+        key = f"{def_id}|{color_part}"
         if inherited_material is not None:
-            key += f"|{inherited_material.get('name', '')}"
+            tex = inherited_material.get("texture")
+            if tex:
+                raw_data = tex.get("data")
+                data_key = str(byte_content_key(bytes(raw_data))) if raw_data else "-"
+                tw = tex.get("x_scale")
+                th = tex.get("y_scale")
+                tile_w = tw if tw and tw > 1e-9 else 1.0
+                tile_h = th if th and th > 1e-9 else 1.0
+                raw_avg = tex.get("avg_color")
+                avg_part = (
+                    f"{int(raw_avg[0])},{int(raw_avg[1])},{int(raw_avg[2])}"
+                    if raw_avg is not None and len(raw_avg) >= 3
+                    else "-"
+                )
+                tex_part = f"{data_key}:{tile_w!r}x{tile_h!r}:{avg_part}"
+            else:
+                tex_part = "-"
+            colorized_flag = 1 if inherited_material.get("colorized") else 0
+            colorize_type = int(inherited_material.get("colorize_type") or 0)
+            key += (
+                f"|{inherited_material.get('name', '')}"
+                f"|{resolve_transparency(inherited_material)!r}"
+                f"|{colorized_flag}:{colorize_type}"
+                f"|{tex_part}"
+            )
         hit = resource_id_by_key.get(key)
         if hit is not None:
             return hit
@@ -501,6 +569,8 @@ def build_instanced_scene(
                 definition_id=def_id,
                 fallback_material=inherited_material,
                 fallback_back_color=fallback_back_color,
+                face_tag_color=face_tag_color_fn,
+                include_hidden=include_hidden,
             ),
         )
 
@@ -560,6 +630,7 @@ def build_instanced_scene(
                     material_index=get_material_index(
                         color, double_sided, tex_index, transparency,
                         material_name, group["colorized"], group["colorize_type"],
+                        group.get("avg_rgb"),
                     ),
                     unpainted_back=unpainted_back,
                 )
@@ -700,9 +771,10 @@ def build_instanced_scene(
                 d107 = next((c for c in d007["children"] if c["tag"] == "D107"), None)
                 if d107:
                     inst_mat_id = _core.parse_var_int(d107["payload"], 0, len(d107["payload"]))
-                    mat_name = material_id_to_name.get(inst_mat_id)
-                    mat = materials.get(mat_name) or materials_by_folder.get(mat_name)
-                    if mat:
+                    mat = resolve_material(
+                        inst_mat_id, material_id_to_name, materials, materials_by_folder
+                    )
+                    if mat is not None:
                         c = mat["color"]
                         inst_color = (c["r"], c["g"], c["b"])
                         inst_material = mat
@@ -784,6 +856,7 @@ def build_instanced_scene(
                     properties=properties,
                     attribute_dictionaries=attribute_dicts,
                     guid=inst.get("ref_guid") or "",
+                    hidden=bool(inst.get("hidden", False)),
                     mesh_resource_id=mesh_resource_for(ref_idx, inst_color, l_name, inst_material),
                     curve_resource_id=curve_resource_for(ref_idx, l_name),
                     children=children,
@@ -808,6 +881,7 @@ def build_instanced_scene(
         matrix=IDENTITY_GLTF,
         position_mm=(0.0, 0.0, 0.0),
         properties={},
+        hidden=False,
         mesh_resource_id=root_mesh_resource_id,
         curve_resource_id=root_curve_resource_id,
         children=root_children,
@@ -883,6 +957,13 @@ def build_instanced_scene(
             max=(b_max[0], b_max[1], b_max[2]),
             size=(b_max[0] - b_min[0], b_max[1] - b_min[1], b_max[2] - b_min[2]),
             center=((b_min[0] + b_max[0]) / 2, (b_min[1] + b_max[1]) / 2, (b_min[2] + b_max[2]) / 2),
+        )
+
+    if _bake_colorized_textures and textures:
+        from .export import glb as _glb_mod
+
+        textures, gltf_materials = _glb_mod._bake_scene_textures(
+            textures, gltf_materials, log=logger
         )
 
     logger.info(

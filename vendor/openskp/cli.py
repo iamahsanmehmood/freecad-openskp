@@ -1,0 +1,420 @@
+"""Command-line interface for OpenSKP (``openskp info``, ``openskp convert``, ``openskp scrub``, and ``openskp dataset``)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import sys
+from collections.abc import Sequence
+
+from . import SkpFile, SkpParseError, __version__, dataset, provenance_report, scrub
+from .scrub import ALL_SCRUB_CATEGORIES, DEFAULT_SCRUB_CATEGORIES, OPTIONAL_SCRUB_CATEGORIES
+
+SUPPORTED_FORMATS: tuple[str, ...] = (
+    ".glb",
+    ".obj",
+    ".stl",
+    ".ply",
+    ".dxf",
+    ".ifc",
+    ".json",
+    ".dae",
+    ".kmz",
+)
+
+
+def _cmd_info(args: argparse.Namespace) -> int:
+    """Inspect a ``.skp`` file and print summary or provenance information."""
+    src = pathlib.Path(args.file)
+    if getattr(args, "provenance", False):
+        try:
+            report = provenance_report(src)
+        except (FileNotFoundError, PermissionError, ValueError, SkpParseError, OSError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        if getattr(args, "json", False):
+            print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
+        else:
+            print(report.format_text())
+        return 0
+
+    try:
+        model = SkpFile.open(src).parse()
+    except (FileNotFoundError, PermissionError, ValueError, SkpParseError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    all_defs = (model.root, *model.definitions.values())
+    definitions_count = len(model.definitions)
+    instances_count = sum(len(d.instances) for d in all_defs)
+    faces_count = sum(len(d.faces) for d in all_defs)
+    tags_count = len(model.layers)
+    materials_count = len(model.materials)
+
+    tag_names = [layer.name for layer in model.layers]
+    material_names = [mat.name for mat in model.materials]
+
+    if getattr(args, "json", False):
+        print(
+            json.dumps(
+                {
+                    "file": str(src),
+                    "version": model.version.strip("{}"),
+                    "units": model.units or "unknown",
+                    "definitions": definitions_count,
+                    "instances": instances_count,
+                    "faces": faces_count,
+                    "tags": tags_count,
+                    "materials": materials_count,
+                    "tag_list": tag_names,
+                    "material_list": material_names,
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0
+
+    rows = [
+        ("File:", str(src)),
+        ("Version:", model.version.strip("{}")),
+        ("Units:", model.units or "unknown"),
+        ("Definitions:", str(definitions_count)),
+        ("Instances:", str(instances_count)),
+        ("Faces:", str(faces_count)),
+        ("Tags:", str(tags_count)),
+        ("Materials:", str(materials_count)),
+        ("Tag list:", ", ".join(tag_names) if tag_names else "(none)"),
+        ("Material list:", ", ".join(material_names) if material_names else "(none)"),
+    ]
+    for label, value in rows:
+        print(f"{label:<15} {value}")
+    return 0
+
+
+def _cmd_convert(args: argparse.Namespace) -> int:
+    """Convert a ``.skp`` file to one of the supported output formats."""
+    src = pathlib.Path(args.file)
+    dst = pathlib.Path(args.output)
+    ext = dst.suffix.lower()
+
+    if not ext or ext not in SUPPORTED_FORMATS:
+        supported = ", ".join(SUPPORTED_FORMATS)
+        if not ext:
+            print(
+                f"Error: Output path '{dst}' has no file extension. "
+                f"Supported formats: {supported}",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"Error: Unsupported output format '{ext}'. "
+                f"Supported formats: {supported}",
+                file=sys.stderr,
+            )
+        return 1
+
+    geo_args = (args.latitude, args.longitude)
+    if ext != ".kmz" and (any(v is not None for v in geo_args) or args.heading is not None):
+        print("Error: --latitude/--longitude/--heading only apply to .kmz output", file=sys.stderr)
+        return 1
+    if (args.latitude is None) != (args.longitude is None):
+        print("Error: pass both --latitude and --longitude", file=sys.stderr)
+        return 1
+
+    try:
+        if ext == ".kmz":
+            from .export import kmz
+
+            location = None
+            if args.latitude is not None:
+                location = kmz.GeoLocation(args.latitude, args.longitude, args.heading or 0.0)
+            elif args.heading is not None:
+                print("Error: --heading needs --latitude and --longitude", file=sys.stderr)
+                return 1
+            kmz.export(SkpFile.open(src), dst, location=location)
+        elif ext == ".dae":
+            from .export import dae
+
+            dae.export(SkpFile.open(src).build_scene(), dst)
+        elif ext == ".glb":
+            from .export import glb
+
+            skp = SkpFile.open(src)
+            skp.parse()
+            glb.export(skp, str(dst))
+        elif ext == ".json":
+            from .export import json_export
+
+            skp = SkpFile.open(src)
+            model = skp.parse()
+            scene = skp.build_scene()
+            json_export.export(model, dst, scene=scene)
+        else:
+            from .export import dxf, ifc, obj, ply, stl
+
+            scene = SkpFile.open(src).build_scene()
+            if ext == ".obj":
+                obj.export(scene, dst)
+            elif ext == ".stl":
+                stl.export(scene, dst)
+            elif ext == ".ply":
+                ply.export(scene, dst)
+            elif ext == ".dxf":
+                dxf.export(scene, dst)
+            elif ext == ".ifc":
+                ifc.export(scene, dst)
+    except (FileNotFoundError, PermissionError, ValueError, SkpParseError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    print(f"Converted {src} -> {dst}")
+    return 0
+
+
+def _cmd_scrub(args: argparse.Namespace) -> int:
+    """Write a copy of a ``.skp`` file with selected provenance traces removed."""
+    remove_tokens: list[str] = []
+    for grp in getattr(args, "remove", None) or ():
+        remove_tokens.extend(grp)
+    keep_tokens: list[str] = []
+    for grp in getattr(args, "keep", None) or ():
+        keep_tokens.extend(grp)
+
+    try:
+        result = scrub(
+            args.input,
+            args.output,
+            remove=remove_tokens or None,
+            keep=keep_tokens or None,
+            dry_run=bool(getattr(args, "dry_run", False)),
+        )
+    except (FileNotFoundError, PermissionError, ValueError, SkpParseError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    if getattr(args, "json", False):
+        print(json.dumps(result.to_dict(), indent=2, ensure_ascii=False))
+    else:
+        print(result.format_text())
+    return 0
+
+
+def _cmd_dataset_build(args: argparse.Namespace) -> int:
+    """Build a deterministic JSONL + ``.npz`` (and optional Parquet) dataset from a ``.skp`` folder."""
+    try:
+        summary = dataset.build(
+            args.folder,
+            args.output,
+            workers=getattr(args, "workers", None),
+            timeout=getattr(args, "timeout", 120.0),
+            parquet=getattr(args, "parquet", None),
+            include_hidden=bool(getattr(args, "include_hidden", False)),
+            recursive=not bool(getattr(args, "no_recursive", False)),
+        )
+    except (FileNotFoundError, PermissionError, ValueError, ImportError, SkpParseError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    if getattr(args, "json", False):
+        print(json.dumps(summary.to_dict(), indent=2, ensure_ascii=False))
+    else:
+        print(summary.format_text())
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Create and configure the top-level ``openskp`` argument parser."""
+    parser = argparse.ArgumentParser(
+        prog="openskp",
+        description="Inspect and convert SketchUp (.skp) files.",
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"openskp {__version__}",
+    )
+
+    subparsers = parser.add_subparsers(dest="command", metavar="COMMAND")
+
+    info_parser = subparsers.add_parser(
+        "info",
+        help="Show metadata, entity counts, tags, and materials for a .skp file",
+    )
+    info_parser.add_argument("file", help="Path to the input .skp file")
+    info_parser.add_argument(
+        "--provenance",
+        action="store_true",
+        help="Report stored provenance records and derived path summary",
+    )
+    info_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Format output as JSON",
+    )
+    info_parser.set_defaults(func=_cmd_info)
+
+    convert_parser = subparsers.add_parser(
+        "convert",
+        help=(
+            "Convert a .skp file to a target format "
+            f"({', '.join(SUPPORTED_FORMATS)})"
+        ),
+    )
+    convert_parser.add_argument("file", help="Path to the input .skp file")
+    convert_parser.add_argument(
+        "output",
+        help=(
+            "Path to the output file (format inferred from extension: "
+            f"{', '.join(SUPPORTED_FORMATS)})"
+        ),
+    )
+    geo = convert_parser.add_argument_group(
+        ".kmz placement",
+        "Where to place a model that is not geo-located in SketchUp "
+        "(a geo-located model is placed from its own location).",
+    )
+    geo.add_argument("--latitude", type=float, help="Latitude of the model origin, degrees")
+    geo.add_argument("--longitude", type=float, help="Longitude of the model origin, degrees")
+    geo.add_argument(
+        "--heading", type=float,
+        help="Degrees clockwise from true north that the model's green (+Y) axis points to (default 0)",
+    )
+    convert_parser.set_defaults(func=_cmd_convert)
+
+    scrub_parser = subparsers.add_parser(
+        "scrub",
+        help=(
+            "Write a copy of a .skp file without selected provenance traces "
+            f"(default: {', '.join(DEFAULT_SCRUB_CATEGORIES)})"
+        ),
+    )
+    scrub_parser.add_argument("input", help="Path to the input .skp file")
+    scrub_parser.add_argument("output", help="Path to write the scrubbed .skp copy")
+    scrub_parser.add_argument(
+        "--remove",
+        action="append",
+        nargs="+",
+        metavar="CATEGORY",
+        help=(
+            "Additional provenance categories to remove: "
+            f"{', '.join(OPTIONAL_SCRUB_CATEGORIES)}, or all "
+            f"(also accepts {', '.join(DEFAULT_SCRUB_CATEGORIES)})"
+        ),
+    )
+    scrub_parser.add_argument(
+        "--keep",
+        action="append",
+        nargs="+",
+        metavar="CATEGORY",
+        help=(
+            "Categories to keep untouched: "
+            f"{', '.join(ALL_SCRUB_CATEGORIES)}, or all"
+        ),
+    )
+    scrub_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Inspect and report what would be removed and kept without writing the output file",
+    )
+    scrub_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Format output as JSON",
+    )
+    scrub_parser.set_defaults(func=_cmd_scrub)
+
+    dataset_parser = subparsers.add_parser(
+        "dataset",
+        help="Build machine-learning datasets from SketchUp (.skp) folders",
+    )
+    dataset_subparsers = dataset_parser.add_subparsers(
+        dest="dataset_command",
+        metavar="SUBCOMMAND",
+    )
+    dataset_parser.set_defaults(
+        func=lambda _args: (dataset_parser.print_help(), 0)[1]
+    )
+
+    ds_build_parser = dataset_subparsers.add_parser(
+        "build",
+        help="Build deterministic JSONL + NumPy .npz arrays (and optional Parquet) from .skp files",
+    )
+    ds_build_parser.add_argument(
+        "folder",
+        help="Input folder of .skp files (or path to a single .skp file)",
+    )
+    ds_build_parser.add_argument(
+        "output",
+        help="Output directory for models.jsonl, arrays/*.npz, summary.json, and optional models.parquet",
+    )
+    ds_build_parser.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="Maximum parallel worker processes (default: min(cpu_count, 4))",
+    )
+    ds_build_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=120.0,
+        help="Per-file timeout in seconds; <= 0 disables timeout (default: 120)",
+    )
+    pq_group = ds_build_parser.add_mutually_exclusive_group()
+    pq_group.add_argument(
+        "--parquet",
+        dest="parquet",
+        action="store_true",
+        default=None,
+        help="Require writing models.parquet (fails if pyarrow is not installed)",
+    )
+    pq_group.add_argument(
+        "--no-parquet",
+        dest="parquet",
+        action="store_false",
+        help="Skip writing models.parquet even if pyarrow is installed",
+    )
+    ds_build_parser.add_argument(
+        "--include-hidden",
+        action="store_true",
+        help="Include faces and component/group placements marked hidden",
+    )
+    ds_build_parser.add_argument(
+        "--no-recursive",
+        action="store_true",
+        help="Only read .skp files directly inside the input folder (do not recurse)",
+    )
+    ds_build_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Print deterministic summary JSON instead of human-readable summary",
+    )
+    ds_build_parser.set_defaults(func=_cmd_dataset_build)
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the OpenSKP command-line interface."""
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
+
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    if (
+        len(args_list) == 1
+        and not args_list[0].startswith("-")
+        and args_list[0] not in ("info", "convert", "scrub", "dataset")
+    ):
+        args_list = ["info", args_list[0]]
+
+    parser = build_parser()
+    args = parser.parse_args(args_list)
+    if not hasattr(args, "func"):
+        parser.print_help()
+        return 0
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

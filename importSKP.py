@@ -4641,10 +4641,80 @@ def _vff_raw_5bcc_by_owner(filepath, skp_parsed):
     return by_owner
 
 
+def _text_leader(t):
+    """The leader of a text as SketchUp stores it: a vector, not a position.
+    ``TextEntity.leader`` (openskp 1.8.0) and the older ``label_point`` hold
+    the same value."""
+    leader = getattr(t, "leader", None)
+    return leader if leader is not None else getattr(t, "label_point", None)
+
+
 def _is_unpositioned_text(t) -> bool:
     if getattr(t, "leader_type", None) == 0:
         return True
-    return getattr(t, "point", None) is None and getattr(t, "label_point", None) is None
+    return getattr(t, "point", None) is None and _text_leader(t) is None
+
+
+def _unit(v):
+    length = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+    return None if length <= 1e-9 else (v[0] / length, v[1] / length, v[2] / length)
+
+
+def _cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _saved_view_axes(model):
+    """``(right, up)`` unit vectors of the view the model was saved with, in
+    SketchUp space, or ``None`` when the file has no usable camera. A
+    view-based text leader is stored in this frame."""
+    cam = getattr(model, "camera", None)
+    if cam is None:
+        return None
+    try:
+        sight = _unit(tuple(float(t) - float(e) for t, e in zip(cam.target, cam.eye)))
+        if sight is None:
+            return None
+        right = _unit(_cross(sight, tuple(float(c) for c in cam.up)))
+        if right is None:
+            return None
+        return right, _cross(right, sight)
+    except (TypeError, ValueError):
+        return None
+
+
+def _text_label_position_in(txt, world_m13, view_axes):
+    """Where a text label sits, ``(x, y, z)`` in inches in SketchUp world space.
+
+    SketchUp stores the anchor ``point`` in the space of the group or
+    component that owns the text, and the leader as a vector from it: in that
+    same space for a pushpin leader (``leader_type`` 2), and in the saved
+    view's frame (x to the right, y up on screen) for a view-based one
+    (``leader_type`` 1). Without a saved view a view-based label is put on
+    its anchor."""
+    leader = _text_leader(txt)
+    if txt.point is None:
+        return tuple(float(c) for c in _transform_inch_point(leader, world_m13))
+    anchor = tuple(float(c) for c in _transform_inch_point(txt.point, world_m13))
+    if leader is None:
+        return anchor
+    if getattr(txt, "leader_type", 2) == 1:
+        if view_axes is None:
+            return anchor
+        right, up = view_axes
+        lx, ly = float(leader[0]), float(leader[1])
+        return tuple(anchor[i] + right[i] * lx + up[i] * ly for i in range(3))
+    if world_m13 is None:
+        offset = tuple(float(c) for c in leader)
+    else:
+        s = world_m13[12] if len(world_m13) > 12 else 1.0
+        vx, vy, vz = (float(c) for c in leader)
+        offset = (
+            (world_m13[0] * vx + world_m13[1] * vy + world_m13[2] * vz) * s,
+            (world_m13[3] * vx + world_m13[4] * vy + world_m13[5] * vz) * s,
+            (world_m13[6] * vx + world_m13[7] * vy + world_m13[8] * vz) * s,
+        )
+    return tuple(anchor[i] + offset[i] for i in range(3))
 
 
 def _is_vff_axis_misaligned(a, b, axis_val, p_norm, p_x) -> bool:
@@ -4995,7 +5065,7 @@ def _attach_annotation_obj(doc, group_fn, obj, stats, count_key):
         _record_annotation_failure(stats, exc)
 
 
-def _create_draft_text_obj(doc, txt, world_m13, stats, force_hidden=False):
+def _create_draft_text_obj(doc, txt, world_m13, stats, force_hidden=False, view_axes=None):
     if _is_unpositioned_text(txt):
         stats["texts_skipped_no_position"] = stats.get("texts_skipped_no_position", 0) + 1
         return None
@@ -5007,11 +5077,11 @@ def _create_draft_text_obj(doc, txt, world_m13, stats, force_hidden=False):
         import Draft
 
         lines = (txt.text or "").splitlines() or [txt.text]
-        pos_in = txt.label_point if txt.label_point is not None else txt.point
-        anchor_in = txt.point if txt.point is not None else pos_in
-        pos_mm = App.Vector(*(c * INCH_TO_MM for c in _transform_inch_point(pos_in, world_m13)))
-        anchor_mm = App.Vector(*(c * INCH_TO_MM for c in _transform_inch_point(anchor_in, world_m13)))
-        kind = "leader_text" if (txt.point is not None and txt.label_point is not None) else "point_text"
+        pos_in = _text_label_position_in(txt, world_m13, view_axes)
+        anchor_in = _transform_inch_point(txt.point, world_m13) if txt.point is not None else pos_in
+        pos_mm = App.Vector(*(c * INCH_TO_MM for c in pos_in))
+        anchor_mm = App.Vector(*(c * INCH_TO_MM for c in anchor_in))
+        kind = "leader_text" if (txt.point is not None and _text_leader(txt) is not None) else "point_text"
 
         placement = App.Placement(pos_mm, App.Rotation())
         try:
@@ -5325,6 +5395,7 @@ class _HierarchyImport:
         self.tex_subtree_memo = {}
         self.merged_cache = {}  # for sheared / mirrored placements, see _place
         self.components = None
+        self.view_axes = _saved_view_axes(model)
         if self.annotations:
             try:
                 self.annots_by_def = _extract_model_annotations(
@@ -5478,7 +5549,7 @@ class _HierarchyImport:
                     if self.stats["texts_built"] + self.stats["dimensions_built"] >= _MAX_IMPORTED_ANNOTATIONS:
                         self.stats["annotations_capped"] = self.stats.get("annotations_capped", 0) + 1
                         continue
-                    tobj = _create_draft_text_obj(self.doc, txt, None, self.stats)
+                    tobj = _create_draft_text_obj(self.doc, txt, None, self.stats, view_axes=self.view_axes)
                     _attach_annotation_obj(self.doc, ensure_part_annot_group, tobj, self.stats, "texts_built")
                 for dim in def_dims:
                     if self.stats["texts_built"] + self.stats["dimensions_built"] >= _MAX_IMPORTED_ANNOTATIONS:
@@ -5515,7 +5586,7 @@ class _HierarchyImport:
                             for s_layer, (s_texts, s_dims) in sheared_buckets.items():
                                 hide = bool(inst.hidden) or self.layer_hidden.get(s_layer, False)
                                 for txt, wm in s_texts:
-                                    tobj = _create_draft_text_obj(self.doc, txt, wm, self.stats, force_hidden=hide)
+                                    tobj = _create_draft_text_obj(self.doc, txt, wm, self.stats, force_hidden=hide, view_axes=self.view_axes)
                                     _attach_annotation_obj(self.doc, ensure_part_annot_group, tobj, self.stats, "texts_built")
                                 for dim, wm in s_dims:
                                     dobj = _create_draft_dimension_obj(self.doc, dim, wm, self.stats, force_hidden=hide)
@@ -5741,7 +5812,7 @@ class _HierarchyImport:
                         continue
                     t_layer = getattr(txt, "layer", "") or "Layer0"
                     hide = self.layer_hidden.get(t_layer, False)
-                    tobj = _create_draft_text_obj(self.doc, txt, None, self.stats, force_hidden=hide)
+                    tobj = _create_draft_text_obj(self.doc, txt, None, self.stats, force_hidden=hide, view_axes=self.view_axes)
                     _attach_annotation_obj(self.doc, lambda l=t_layer: tag_annotations_group(l), tobj, self.stats, "texts_built")
                 for dim in root_dims:
                     if self.stats["texts_built"] + self.stats["dimensions_built"] >= _MAX_IMPORTED_ANNOTATIONS:
@@ -5782,7 +5853,7 @@ class _HierarchyImport:
                         for s_layer, (s_texts, s_dims) in sheared_buckets.items():
                             hide = self.layer_hidden.get(s_layer, False)
                             for txt, wm in s_texts:
-                                tobj = _create_draft_text_obj(self.doc, txt, wm, self.stats, force_hidden=hide)
+                                tobj = _create_draft_text_obj(self.doc, txt, wm, self.stats, force_hidden=hide, view_axes=self.view_axes)
                                 _attach_annotation_obj(self.doc, lambda l=s_layer: tag_annotations_group(l), tobj, self.stats, "texts_built")
                             for dim, wm in s_dims:
                                 dobj = _create_draft_dimension_obj(self.doc, dim, wm, self.stats, force_hidden=hide)
@@ -6325,7 +6396,7 @@ def _import_merged(doc, model, stats, progress, annotations=False, skp_parsed=No
                     return agrp
 
                 for txt, wm in t_items:
-                    tobj = _create_draft_text_obj(doc, txt, wm, stats, force_hidden=hide)
+                    tobj = _create_draft_text_obj(doc, txt, wm, stats, force_hidden=hide, view_axes=_saved_view_axes(model))
                     _attach_annotation_obj(doc, ensure_agrp, tobj, stats, "texts_built")
                 for dim, wm in d_items:
                     dobj = _create_draft_dimension_obj(doc, dim, wm, stats, force_hidden=hide)

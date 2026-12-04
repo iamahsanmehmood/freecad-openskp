@@ -16,6 +16,9 @@ Verifies SketchUp text and linear dimension import (#29):
 - Active-document isolation (App.setActiveDocument restored cleanly).
 - Sheared placements nested inside components carrying their annotations.
 - ImportAnnotations preference, explicit overrides, and clean .skp export.
+- Text labels at their anchor plus the leader, which SketchUp stores as a
+  vector: pushpin and view-based leaders on text_labels_2018.skp, made in
+  SketchUp, at the positions OpenSKP's own tests check.
 """
 import os
 import re
@@ -123,7 +126,8 @@ def check_hierarchy_annotations(path):
         assert len(texts) == 1 and texts[0].SketchUpAnnotationKind == "leader_text", [o.Label for o in texts]
         leader = texts[0]
         assert list(leader.Text) == ["Apex label"], list(leader.Text)
-        _assert_vec_in(leader.Placement.Base, (24.0, 14.0, 10.0), label="leader Placement.Base")
+        # The anchor (18, 6, 0) plus the leader, which SketchUp stores as a vector (24, 14, 10).
+        _assert_vec_in(leader.Placement.Base, (42.0, 20.0, 10.0), label="leader Placement.Base")
         _assert_vec_in(leader.SketchUpAnchorPoint, (18.0, 6.0, 0.0), label="leader SketchUpAnchorPoint")
 
         root_dims = [
@@ -193,7 +197,7 @@ def check_merged_annotations(path):
             o for o in agroups["Layer0"].Group if getattr(o, "SketchUpAnnotationKind", "").endswith("text")
         ]
         assert len(l0_texts) == 1 and list(l0_texts[0].Text) == ["Apex label"]
-        _assert_vec_in(l0_texts[0].Placement.Base, (24.0, 14.0, 10.0), label="merged leader")
+        _assert_vec_in(l0_texts[0].Placement.Base, (42.0, 20.0, 10.0), label="merged leader")
 
         l0_dims = [
             o for o in agroups["Layer0"].Group if getattr(o, "SketchUpAnnotationKind", "") == "linear_dimension"
@@ -631,6 +635,49 @@ def check_preference_and_export(path):
     print("check_preference_and_export: OK (ImportAnnotations default True, overrides & export clean)")
 
 
+def check_text_labels_follow_their_leader():
+    """A label sits at its anchor plus its leader. SketchUp stores the leader as
+    a vector: in the owner's space for a pushpin leader, in the saved view's
+    frame (right and up on screen) for a view-based one. text_labels_2018.skp
+    was made in SketchUp."""
+    import openskp
+
+    path = os.path.join(FIXTURES_DIR, "text_labels_2018.skp")
+    _scan_fixture_no_private_paths(path)
+    want = {  # label position and anchor, in inches
+        "Free pin": ((30.0, -25.0, 35.0), (40.0, -20.0, 5.0)),
+        "Attached pin": ((122.0, 58.3205, 39.7321), (110.0, 66.3205, 21.7321)),
+        "Free view": ((35.4023, 5.5902, 14.9105), (30.0, 0.0, 0.0)),
+        "Attached view": ((116.476, 74.3356, 48.9891), (110.0, 66.3205, 21.7321)),
+    }
+    for merge in (True, False):
+        doc = App.newDocument()
+        try:
+            importSKP.import_skp(path, doc, merge=merge, annotations=True)
+            stats = importSKP.last_import_stats
+            assert stats["texts_built"] == 4 and stats["texts_skipped_no_position"] == 0, (merge, stats)
+            texts = {
+                o.Text[0]: o for o in doc.Objects if getattr(o, "SketchUpAnnotationKind", "").endswith("text")
+            }
+            assert set(texts) == set(want), (merge, sorted(texts))
+            for body, (label_in, anchor_in) in want.items():
+                obj = texts[body]
+                assert obj.SketchUpAnnotationKind == "leader_text", (merge, body, obj.SketchUpAnnotationKind)
+                _assert_vec_in(obj.getGlobalPlacement().Base, label_in, tol=0.05, label=f"{body} (merge={merge})")
+                _assert_vec_in(obj.SketchUpAnchorPoint, anchor_in, tol=0.05, label=f"{body} anchor (merge={merge})")
+        finally:
+            App.closeDocument(doc.Name)
+
+    # A view-based leader in a file with no saved view goes on its anchor, and
+    # older openskp gave the same stored vector as label_point only.
+    view_text = openskp.model.TextEntity(text="v", point=(1.0, 2.0, 3.0), leader=(5.0, 6.0, 0.0), leader_type=1)
+    assert importSKP._text_label_position_in(view_text, None, None) == (1.0, 2.0, 3.0)
+    assert importSKP._saved_view_axes(openskp.model.SkpModel()) is None
+    old_text = openskp.model.TextEntity(text="o", point=(1.0, 2.0, 3.0), label_point=(5.0, 6.0, 7.0))
+    assert importSKP._text_label_position_in(old_text, None, None) == (6.0, 8.0, 10.0)
+    print("check_text_labels_follow_their_leader: OK (pushpin and view-based leaders match SketchUp)", flush=True)
+
+
 def _main():
     path = os.path.join(FIXTURES_DIR, "annotations_2017.skp")
     path_2021 = os.path.join(FIXTURES_DIR, "annotations_2021.skp")
@@ -645,6 +692,7 @@ def _main():
     check_active_document_switching(path)
     check_nested_sheared_annotations(path)
     check_preference_and_export(path)
+    check_text_labels_follow_their_leader()
 
 
 _harness.run(_main)

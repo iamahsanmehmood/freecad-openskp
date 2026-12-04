@@ -49,6 +49,7 @@ def _convert_pages(parsed: Dict[str, Any]) -> List["Page"]:
                 if i in layer_id_to_name
             ],
             hidden_entity_ids=list(pg.get("hidden_entity_ids", [])),
+            selected=bool(pg.get("selected", False)),
             capture_flags=pg.get("capture_flags"),
         )
         for pg in (parsed.get("pages") or [])
@@ -200,6 +201,7 @@ class Face:
     hidden: bool = False
     layer: Optional[int] = None
     persistent_id: int = 0
+    attribute_dictionaries: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
 
 # ── Layers & Materials ────────────────────────────────────────────────────
@@ -223,6 +225,8 @@ class Layer:
             byte at all (e.g. one whose only trace is a
             ``Layer_<name>``-prefixed material, with no corresponding
             layer-manager record) defaults to ``False`` (visible).
+        line_style: Name of the tag's line style (e.g. ``"Dash"``, ``"Dot"``),
+            or ``""`` when the tag has no line style.
     """
 
     name: str
@@ -230,6 +234,16 @@ class Layer:
     color_g: int = 200
     color_b: int = 200
     hidden: bool = False
+    line_style: str = ""
+    attribute_dictionaries: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+
+
+@dataclass
+class StyleItem:
+    """One ``<sty:item>`` of a style (``style.xml`` or classic ``CSkpStyle``)."""
+
+    type: int = 0
+    value: str = ""
 
 
 @dataclass
@@ -243,11 +257,23 @@ class Style:
         back_color: Back face color ``(r, g, b)`` 0-255, or ``None``.
             Unpainted faces seen from behind show it — an author may e.g.
             pick a green back color so unpainted garden faces read as grass.
+        description: Style description.
+        items: Every option of the style keyed by SketchUp item id.
+        folder: Folder under ``styles/`` in 2021+ VFF files; empty for classic files.
+        active: ``True`` on the model's current style in its list of styles.
+        working_copy: ``True`` on the working copy holding displayed settings.
+        modified: ``True`` on the active style when edited without updating it.
     """
 
     name: str = ""
     front_color: Optional[Tuple[int, int, int]] = None
     back_color: Optional[Tuple[int, int, int]] = None
+    description: str = ""
+    items: Dict[int, StyleItem] = field(default_factory=dict)
+    folder: str = ""
+    active: bool = False
+    working_copy: bool = False
+    modified: bool = False
 
 
 @dataclass
@@ -320,6 +346,7 @@ class Material:
     texture: Optional[Texture] = None
     colorized: bool = False
     colorize_type: int = 0
+    attribute_dictionaries: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
 
 # ── Component hierarchy ───────────────────────────────────────────────────
@@ -400,6 +427,7 @@ class Instance:
     attribute_dictionaries: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     material_id: Optional[int] = None
     hidden: bool = False
+    is_group: bool = False
     id: Optional[int] = None
 
 
@@ -409,6 +437,7 @@ class SectionPlane:
     name: str = ""
     label: str = ""
     hidden: bool = False
+    layer: str = ""
 
 
 @dataclass
@@ -420,25 +449,39 @@ class TextEntity:
         hidden: Whether the label is hidden.
         point: Anchor point ``(x, y, z)`` in owner-local inches (world space
             for model-root texts), or ``None`` when unresolved.
-        label_point: Where the label text floats in owner-local inches, or
-            ``None`` when unresolved.
+        label_point: Same stored 3-vector as ``leader`` in inches, or ``None``
+            when unresolved; kept for compatibility (earlier OpenSKP writers
+            stored ``point + leader`` here).
+        leader: The leader as SketchUp stores it (the same stored value as
+            ``label_point``), in inches, or ``None`` when unresolved. With a
+            pushpin leader (``leader_type == 2``) it is the vector from
+            ``point`` to the label, in owner-local space. With a view-based
+            leader (``leader_type == 1``) it is in the saved camera's frame,
+            ``x`` to the right and ``y`` up on screen (``z`` zero): the label
+            is at ``point + x * right + y * up`` independent of zoom or
+            projection.
         layer: Explicit tag name, or ``""`` for the default tag (Layer0).
         screen_position: Normalized screen fractions ``(x, y)`` (used when
             ``leader_type == 0``), or ``None``.
         leader_type: SketchUp leader type (``0`` screen, ``1`` view, ``2`` pushpin).
         arrow_type: Leader arrow type (``0``..``4``, default ``3``).
         display_leader: Independent leader visibility switch.
+        material_id: ID of the material painted on the label
+            (:attr:`Material.id`), which colors its text and leader, or
+            ``None`` when it has SketchUp's default color.
     """
 
     text: str = ""
     hidden: bool = False
     point: Optional[Tuple[float, float, float]] = None
     label_point: Optional[Tuple[float, float, float]] = None
+    leader: Optional[Tuple[float, float, float]] = None
     layer: str = ""
     screen_position: Optional[Tuple[float, float]] = None
     leader_type: int = 2
     arrow_type: int = 3
     display_leader: bool = True
+    material_id: Optional[int] = None
 
 
 @dataclass
@@ -467,6 +510,9 @@ class Dimension:
             constrained to a plane axis, preserving the side of the line
             independently of endpoint ordering, or ``None``.
         layer: Explicit tag name, or ``""`` for the default tag (Layer0).
+        material_id: ID of the material painted on the dimension
+            (:attr:`Material.id`), which colors its text and lines, or
+            ``None`` when it has SketchUp's default color.
     """
 
     text: str = ""
@@ -478,6 +524,7 @@ class Dimension:
     normal: Optional[Tuple[float, float, float]] = None
     offset_vector: Optional[Tuple[float, float, float]] = None
     layer: str = ""
+    material_id: Optional[int] = None
 
 
 @dataclass
@@ -497,6 +544,8 @@ class Page:
         hidden_entity_ids: Persistent ids of the entities this scene hides
             (see ``Instance.id``, ``Edge.persistent_id`` and
             ``Face.persistent_id``).
+        selected: ``True`` for the scene selected when the model was saved
+            (at most one).
         capture_flags: Which properties the scene saves (the boxes ticked
             under "Properties to save" in SketchUp's Scenes panel), as the
             u32 the file stores, or ``None`` when the reader found none
@@ -516,6 +565,7 @@ class Page:
     ortho_height: float = 0.0
     hidden_layers: List[str] = field(default_factory=list)
     hidden_entity_ids: List[int] = field(default_factory=list)
+    selected: bool = False
     capture_flags: Optional[int] = None
 
     def _flag(self, bit: int) -> Optional[bool]:
@@ -596,6 +646,28 @@ PAGE_USE_HIDDEN_LAYERS = 0x020
 PAGE_USE_SECTION_PLANES = 0x040
 PAGE_USE_HIDDEN_GEOMETRY = 0x080
 PAGE_USE_HIDDEN_OBJECTS = 0x100
+
+
+@dataclass
+class ViewCamera:
+    """A view camera (VFF ``34BC`` record or classic prefix ``CCamera``), as
+    scenes and the model's saved view store it.
+
+    Attributes:
+        eye: Camera position ``(x, y, z)`` in inches.
+        target: Point the camera looks at, in inches.
+        up: Camera up vector.
+        fov: Field of view in degrees (SketchUp default 35).
+        parallel: ``True`` for parallel (orthographic) projection.
+        ortho_height: Visible height in inches when ``parallel``.
+    """
+
+    eye: Tuple[float, float, float] = (0.0, 0.0, 1.0)
+    target: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+    up: Tuple[float, float, float] = (0.0, 0.0, 1.0)
+    fov: float = 35.0
+    parallel: bool = False
+    ortho_height: float = 0.0
 
 
 @dataclass
@@ -751,6 +823,7 @@ class Definition:
     is_image: bool = False
     is_group: bool = False
     attribute_dictionaries: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    description: str = ""
 
 
 def loose_edge_runs(definition: "Definition") -> List[Tuple[List[int], List[int], bool]]:
@@ -823,6 +896,10 @@ class SkpModel:
         layers: List of :class:`Layer` objects found in the file.
         pages: List of :class:`Page` objects — the file's saved scenes
             (from VFF files and from classic pre-2021 files).
+        camera: The view the model was saved with (VFF ``FA01`` > ``34BC``;
+            in a classic pre-2021 file, the document prefix's ``CCamera``).
+            SketchUp reopens the file at this view whichever scene is
+            selected, even when the scene was not updated.
         dimensions: Model-level linear dimensions with world-space
             endpoints (VFF files). Legacy files surface text-only
             dimensions per definition instead (``Definition.dimensions``).
@@ -839,6 +916,10 @@ class SkpModel:
             files and from classic files of SketchUp 4 to 2020; ``None``
             when the file does not give it (SketchUp 3).
         face_back_color: The same for the back side of a face.
+        color_by_tag: Whether SketchUp's "Color by Tag" (``DisplayColorByLayer``)
+            style setting is enabled in the model's active rendering options.
+            Read from 2021+ files and from classic files of SketchUp 4 to 2020;
+            ``False`` when off or when the file does not give it (SketchUp 3).
         attribute_dictionaries: The model entity's own attribute
             dictionaries (2021+ files; not read from classic files yet). A
             component saved as its own file keeps its Dynamic Components
@@ -868,15 +949,19 @@ class SkpModel:
     root: Definition = field(default_factory=Definition)
     layers: List[Layer] = field(default_factory=list)
     pages: List[Page] = field(default_factory=list)
+    camera: Optional[ViewCamera] = None
     dimensions: List[Dimension] = field(default_factory=list)
     materials: List[Material] = field(default_factory=list)
     materials_by_id: Dict[int, Material] = field(default_factory=dict)
     styles: List[Style] = field(default_factory=list)
     face_front_color: Optional[Tuple[int, int, int]] = None
     face_back_color: Optional[Tuple[int, int, int]] = None
+    color_by_tag: bool = False
     units: Optional[str] = None
     unread_root_entities: int = 0
     attribute_dictionaries: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    name: str = ""
+    description: str = ""
 
 
 # ── SkpFile entry-point ──────────────────────────────────────────────────
@@ -956,7 +1041,7 @@ class SkpFile:
         with _paused_cyclic_gc():
             return self._parse_pipeline()
 
-    def _parse_pipeline(self) -> SkpModel:
+    def _parse_pipeline(self, *, include_geometry: bool = True) -> SkpModel:
         """The parsing pipeline proper, run by :meth:`parse`.
 
         The pipeline:
@@ -983,6 +1068,8 @@ class SkpFile:
         model.units = parsed.get("units")
         model.unread_root_entities = parsed.get("unread_root_entities", 0)
         model.attribute_dictionaries = parsed.get("model_attribute_dictionaries") or {}
+        model.name = parsed.get("model_name", "") or ""
+        model.description = parsed.get("model_description", "") or ""
 
         layer_id_to_name = parsed.get("layer_id_to_name", {})
 
@@ -1013,47 +1100,50 @@ class SkpFile:
                 is_image=d.get("is_image", False),
                 is_group=d.get("is_group", False),
                 attribute_dictionaries=d.get("attribute_dictionaries") or {},
+                description=d.get("description", "") or "",
             )
-            # Completed VFF builders can retain dense private tables. Iterate
-            # those directly; their public accessors still return cached dicts.
-            is_vff = isinstance(builder, _core._GeometryBuilder)
-            if is_vff:
-                vertices, edges, faces = builder._geometry_tables()
-            else:
-                vertices, edges, faces = builder.vertices, builder.edges, builder.faces
-            # Populate vertices
-            for v_id, (x, y, z) in vertices.items():
-                defn.vertices[v_id] = Vertex(id=v_id, x=x, y=y, z=z)
-            # Populate edges
-            flags_map = getattr(builder, "edge_flags", {})
-            edge_layers_map = getattr(builder, "edge_layers", None) or {}
-            edge_curves_map = getattr(builder, "edge_curves", None) or {}
-            edge_pids_map = getattr(builder, "edge_pids", None) or {}
-            for e_id, (v1, v2) in edges.items():
-                flags = flags_map.get(e_id, 0)
-                defn.edges[e_id] = Edge(id=e_id, v1_id=v1 or 0, v2_id=v2 or 0,
-                                        soft=bool(flags & 0x08),
-                                        smooth=bool(flags & 0x10),
-                                        hidden=bool(flags & 0x01),
-                                        layer=edge_layers_map.get(e_id),
-                                        curve_id=edge_curves_map.get(e_id),
-                                        persistent_id=e_id if is_vff else edge_pids_map.get(e_id, 0))
-            # Populate faces
-            for f_id, f_data in faces.items():
-                defn.faces[f_id] = Face(
-                    id=f_id,
-                    loops=f_data.get("loops", []),
-                    normal=f_data.get("normal"),
-                    material_id=f_data.get("material_id"),
-                    back_material_id=f_data.get("back_material_id"),
-                    layer=f_data.get("layer"),
-                    uv_transform=f_data.get("uv_transform"),
-                    uv_transform_back=f_data.get("uv_transform_back"),
-                    uv_projected=f_data.get("uv_projected", False),
-                    uv_projected_back=f_data.get("uv_projected_back", False),
-                    hidden=f_data.get("hidden", False),
-                    persistent_id=f_id if is_vff else f_data.get("persistent_id", 0),
-                )
+            if include_geometry:
+                # Completed VFF builders can retain dense private tables. Iterate
+                # those directly; their public accessors still return cached dicts.
+                is_vff = isinstance(builder, _core._GeometryBuilder)
+                if is_vff:
+                    vertices, edges, faces = builder._geometry_tables()
+                else:
+                    vertices, edges, faces = builder.vertices, builder.edges, builder.faces
+                # Populate vertices
+                for v_id, (x, y, z) in vertices.items():
+                    defn.vertices[v_id] = Vertex(id=v_id, x=x, y=y, z=z)
+                # Populate edges
+                flags_map = getattr(builder, "edge_flags", {})
+                edge_layers_map = getattr(builder, "edge_layers", None) or {}
+                edge_curves_map = getattr(builder, "edge_curves", None) or {}
+                edge_pids_map = getattr(builder, "edge_pids", None) or {}
+                for e_id, (v1, v2) in edges.items():
+                    flags = flags_map.get(e_id, 0)
+                    defn.edges[e_id] = Edge(id=e_id, v1_id=v1 or 0, v2_id=v2 or 0,
+                                            soft=bool(flags & 0x08),
+                                            smooth=bool(flags & 0x10),
+                                            hidden=bool(flags & 0x01),
+                                            layer=edge_layers_map.get(e_id),
+                                            curve_id=edge_curves_map.get(e_id),
+                                            persistent_id=e_id if is_vff else edge_pids_map.get(e_id, 0))
+                # Populate faces
+                for f_id, f_data in faces.items():
+                    defn.faces[f_id] = Face(
+                        id=f_id,
+                        loops=f_data.get("loops", []),
+                        normal=f_data.get("normal"),
+                        material_id=f_data.get("material_id"),
+                        back_material_id=f_data.get("back_material_id"),
+                        layer=f_data.get("layer"),
+                        uv_transform=f_data.get("uv_transform"),
+                        uv_transform_back=f_data.get("uv_transform_back"),
+                        uv_projected=f_data.get("uv_projected", False),
+                        uv_projected_back=f_data.get("uv_projected_back", False),
+                        hidden=f_data.get("hidden", False),
+                        persistent_id=f_id if is_vff else f_data.get("persistent_id", 0),
+                        attribute_dictionaries=f_data.get("attribute_dictionaries") or {},
+                    )
             # Populate instances
             for inst in builder.instances:
                 layer_id = inst.get("layer_id")
@@ -1064,6 +1154,7 @@ class SkpFile:
                     matrix=inst.get("matrix", []),
                     material_id=inst.get("material_id"),
                     hidden=inst.get("hidden", False),
+                    is_group=bool(inst.get("is_group", False)),
                     layer=layer_id_to_name.get(layer_id, "") if layer_id is not None else "",
                     properties=inst.get("properties", {}),
                     attribute_dictionaries=inst.get("attribute_dictionaries", {}),
@@ -1076,15 +1167,18 @@ class SkpFile:
                     name=sp.get("name", ""),
                     label=sp.get("label", ""),
                     hidden=sp.get("hidden", False),
+                    layer=_resolve_annotation_layer(sp.get("layer"), sp.get("layer_id")),
                 ))
             # Populate texts
             for txt in getattr(builder, "texts", []):
+                stored_leader = tuple(txt["lp"]) if txt.get("lp") is not None else None
                 defn.texts.append(TextEntity(
                     text=txt.get("text", ""),
                     hidden=bool(txt.get("hidden", False)),
                     layer=_resolve_annotation_layer(txt.get("layer"), txt.get("layer_id")),
                     point=tuple(txt["p"]) if txt.get("p") is not None else None,
-                    label_point=tuple(txt["lp"]) if txt.get("lp") is not None else None,
+                    label_point=stored_leader,
+                    leader=stored_leader,
                     screen_position=(
                         tuple(txt["screen_position"])
                         if txt.get("screen_position") is not None else None
@@ -1092,6 +1186,7 @@ class SkpFile:
                     leader_type=txt.get("leader_type", 2),
                     arrow_type=txt.get("arrow_type", 3),
                     display_leader=txt.get("display_leader", True),
+                    material_id=txt.get("material_id"),
                 ))
             # Populate dimensions
             for dim in getattr(builder, "dimensions", []):
@@ -1108,6 +1203,7 @@ class SkpFile:
                         if dim.get("offset_vector") is not None else None
                     ),
                     layer=_resolve_annotation_layer(dim.get("layer"), dim.get("layer_id")),
+                    material_id=dim.get("material_id"),
                 ))
             # Populate construction lines/points
             for cl in getattr(builder, "construction_lines", []):
@@ -1139,14 +1235,35 @@ class SkpFile:
 
         # Convert layers
         layer_hidden = parsed.get("layer_hidden", {})
+        layer_line_styles = parsed.get("layer_line_styles", {})
+        layer_attr_dicts = parsed.get("layer_attribute_dictionaries", {})
         for name, (r, g, b) in parsed["layer_colors"].items():
             model.layers.append(
-                Layer(name=name, color_r=r, color_g=g, color_b=b, hidden=layer_hidden.get(name, False))
+                Layer(
+                    name=name,
+                    color_r=r,
+                    color_g=g,
+                    color_b=b,
+                    hidden=layer_hidden.get(name, False),
+                    line_style=layer_line_styles.get(name, ""),
+                    attribute_dictionaries=layer_attr_dicts.get(name) or {},
+                )
             )
 
         # Convert pages (saved scenes) — hidden layer ids resolve to names;
         # unknown ids (stale refs) are dropped.
         model.pages = _convert_pages(parsed)
+
+        raw_cam = parsed.get("camera")
+        if raw_cam is not None:
+            model.camera = ViewCamera(
+                eye=tuple(raw_cam["eye"]),
+                target=tuple(raw_cam["target"]),
+                up=tuple(raw_cam.get("up") or (0.0, 0.0, 1.0)),
+                fov=float(raw_cam.get("fov", 35.0)),
+                parallel=bool(raw_cam.get("parallel", False)),
+                ortho_height=float(raw_cam.get("ortho_height", 0.0)),
+            )
 
         # Convert model-level linear dimensions (VFF; world space).
         for dm in parsed.get("dimensions") or []:
@@ -1158,6 +1275,7 @@ class SkpFile:
                 text=dm.get("text", ""),
                 hidden=bool(dm.get("hidden", False)),
                 layer=_resolve_annotation_layer(dm.get("layer"), dm.get("layer_id")),
+                material_id=dm.get("material_id"),
             ))
 
         # Convert materials
@@ -1180,6 +1298,7 @@ class SkpFile:
                 texture=texture,
                 colorized=mat_data.get("colorized", False),
                 colorize_type=mat_data.get("colorize_type", 0),
+                attribute_dictionaries=mat_data.get("attribute_dictionaries") or {},
             )
             model.materials.append(mat)
             mat_for_data[id(mat_data)] = mat
@@ -1200,15 +1319,27 @@ class SkpFile:
 
         # Convert styles
         for st in parsed.get("styles", []):
+            raw_items = st.get("items") or {}
+            items = {
+                int(k): (v if isinstance(v, StyleItem) else StyleItem(type=int(v["type"]), value=str(v["value"])))
+                for k, v in raw_items.items()
+            }
             model.styles.append(Style(
                 name=st.get("name", ""),
                 front_color=st.get("front_color"),
                 back_color=st.get("back_color"),
+                description=st.get("description", ""),
+                items=items,
+                folder=st.get("folder", ""),
+                active=bool(st.get("active", False)),
+                working_copy=bool(st.get("working_copy", False)),
+                modified=bool(st.get("modified", False)),
             ))
 
         face_colors = parsed.get("face_colors")
         if face_colors:
             model.face_front_color, model.face_back_color = face_colors
+        model.color_by_tag = bool(parsed.get("color_by_tag", False))
 
         # Store raw parsed data for export use
         self._parsed = parsed
@@ -1221,6 +1352,7 @@ class SkpFile:
         include_curve_sets: bool = True,
         original_textures: bool = False,
         unpainted_faces: str = "style",
+        include_hidden: bool = False,
     ) -> "scene.Scene":
         """Bake every instance actually placed in the model into
         world-space, triangulated mesh data - SketchUp's component/group
@@ -1271,6 +1403,12 @@ class SkpFile:
                 the colour of the face's tag, in one double-sided set, as
                 openskp did up to 1.6.0. A file whose face colours can't be
                 read (SketchUp 3) always uses the tag colour.
+            include_hidden: Also bake faces and group/component placements
+                that carry SketchUp's own *Hide* flag. Off by default:
+                SketchUp does not draw them, so a hidden reference plane or
+                a hidden copy of a group would otherwise show up in every
+                export. Tag (layer) visibility is separate and unchanged:
+                see :attr:`Scene.layer_hidden`.
 
         Returns:
             A populated :class:`openskp.scene.Scene`.
@@ -1288,6 +1426,7 @@ class SkpFile:
                 include_curve_sets=include_curve_sets,
                 original_textures=original_textures,
                 unpainted_faces=unpainted_faces,
+                include_hidden=include_hidden,
             )
         except (SkpParseError, RecursionError, MemoryError):
             raise
@@ -1302,6 +1441,7 @@ class SkpFile:
         original_textures: bool = False,
         unpainted_faces: str = "style",
         include_curve_sets: bool = True,
+        include_hidden: bool = False,
     ) -> "instanced_scene.InstancedScene":
         """Build the placed scene graph with SketchUp's component/group
         INSTANCING PRESERVED, instead of baked into world-space vertex data.
@@ -1325,6 +1465,11 @@ class SkpFile:
                 :meth:`build_scene`.
             unpainted_faces: ``"style"`` (the default) or ``"tag"``; see
                 :meth:`build_scene`.
+            include_hidden: Also emit faces inside each mesh resource that
+                carry SketchUp's own *Hide* flag (off by default). Hidden
+                group/component placements always remain in
+                :attr:`InstancedScene.scene_hierarchy` with
+                :attr:`InstancedNode.hidden` set to ``True``.
 
         Returns:
             A populated :class:`openskp.instanced_scene.InstancedScene`.
@@ -1342,6 +1487,7 @@ class SkpFile:
                 original_textures=original_textures,
                 unpainted_faces=unpainted_faces,
                 include_curve_sets=include_curve_sets,
+                include_hidden=include_hidden,
             )
         except (SkpParseError, RecursionError, MemoryError):
             raise
