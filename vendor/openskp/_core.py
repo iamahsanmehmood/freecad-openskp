@@ -11,6 +11,7 @@ this module provides the working implementation.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 import struct
@@ -107,6 +108,8 @@ CONTAINER_TAGS = {
     # 9213 → entity 6C42. 6842 is the drawbase wrapper those entities share.
     # 6A42 / 6D42 / 6E42 / 6F42 stay leaves.
     '9113', '9213', '6942', '6C42', '6842',
+    # 2021+ section planes: pool 9313 -> 5C44, plane/name/symbol inside.
+    '9313', '5C44',
 }
 
 # Every byte value's 2-character uppercase hex form, precomputed once.
@@ -1351,6 +1354,15 @@ def _flat_tlv_has_fields(buf, begin, end, first=0x5BCD, second=0x5BCE):
     return has_first and has_second
 
 
+def _drawing_material(props):
+    """Material painted on a drawing element (07D1 of its 07D0 properties), or None."""
+    mat_b = _tlv_find(props, 0x07D1)
+    if not mat_b or len(mat_b) > 8:
+        return None
+    mid = parse_var_int(bytes(mat_b), 0, len(mat_b))
+    return mid or None
+
+
 def _parse_one_5bcc(model_dat, view, j, id2pos, inst_world):
     n = len(model_dat)
     if j + 6 > n:
@@ -1372,11 +1384,18 @@ def _parse_one_5bcc(model_dat, view, j, id2pos, inst_world):
         return None
     layer = ""
     hidden = False
+    material_id = None
+    text_str = ""
     base = _tlv_find(body, 0x59D8)
     if base is not None:
-        draw = _tlv_find(_tlv_items(base) or [], 0x07D0)
+        base_items = _tlv_items(base) or []
+        text_b = _tlv_find(base_items, 0x59D9)
+        if text_b:
+            text_str = bytes(text_b).decode('utf-8', errors='replace')
+        draw = _tlv_find(base_items, 0x07D0)
         if draw is not None:
             props = _tlv_items(draw) or []
+            material_id = _drawing_material(props)
             layer_b = _tlv_find(props, 0x07D2)
             if layer_b:
                 layer = str(parse_var_int(bytes(layer_b), 0, len(layer_b)))
@@ -1418,8 +1437,9 @@ def _parse_one_5bcc(model_dat, view, j, id2pos, inst_world):
         'offset': offset_val,
         'offset_vector': offset_vector,
         'layer': layer,
+        'material_id': material_id,
         'hidden': hidden,
-        'text': '',
+        'text': text_str,
     }
 
 
@@ -1450,9 +1470,11 @@ def _parse_vff_text(model_dat, view, j, id2pos, inst_world):
     display_leader = (dl_b[0] != 0) if dl_b and len(dl_b) == 1 else True
     layer = ""
     hidden = False
+    material_id = None
     draw_b = _tlv_find(fields, 0x07D0)
     if draw_b is not None:
         props = _tlv_items(draw_b) or []
+        material_id = _drawing_material(props)
         layer_b = _tlv_find(props, 0x07D2)
         if layer_b:
             layer = str(parse_var_int(bytes(layer_b), 0, len(layer_b)))
@@ -1463,6 +1485,7 @@ def _parse_vff_text(model_dat, view, j, id2pos, inst_world):
         'text': text_str,
         'hidden': hidden,
         'layer': layer,
+        'material_id': material_id,
         'p': pt,
         'lp': lp,
         'screen_position': screen_pos,
@@ -1677,39 +1700,41 @@ class _InstancePathResolver:
 
     def _walk_exact(self, owner, builder, path, idx, parent_xf, depth, query_state):
         if depth > 64 or builder is None or query_state[0] >= self.max_visits:
-            return False, None
+            return False, None, None
         inst = self._pid_map(owner, builder).get(path[idx])
         if inst is None:
-            return False, None
+            return False, None, None
         self.visits += 1
         query_state[0] += 1
         mat = inst.get('matrix')
         here = multiply_matrices(parent_xf, mat) if mat else parent_xf
         if idx + 1 == len(path):
-            return True, here
+            return True, here, inst.get('ref_idx')
         ref_idx = inst.get('ref_idx')
         if ref_idx is None:
-            return False, None
+            return False, None, None
         child_builder = self._builder_for(ref_idx)
         if child_builder is None:
-            return False, None
+            return False, None, None
         return self._walk_exact(ref_idx, child_builder, path, idx + 1, here, depth + 1, query_state)
 
-    def resolve_path(self, owner, raw_path, fallback_owner=None):
+    def resolve_path_with_leaf(self, owner, raw_path, fallback_owner=None):
         norm = tuple(p.lower() for p in raw_path)
         if not norm:
-            return False, None
+            return False, None, None
         key = (owner, fallback_owner, norm)
         if key in self._resolved:
             return self._resolved[key]
         query_state = [0]
         start_builder = self._builder_for(owner)
-        matched, xf = self._walk_exact(owner, start_builder, norm, 0, None, 0, query_state)
+        matched, xf, leaf_def = self._walk_exact(
+            owner, start_builder, norm, 0, None, 0, query_state
+        )
         if matched:
-            self._resolved[key] = (True, xf)
-            return True, xf
+            self._resolved[key] = (True, xf, leaf_def)
+            return True, xf, leaf_def
         if query_state[0] >= self.max_visits:
-            return False, None
+            return False, None, None
 
         self._ensure_index()
         valid_holders = set()
@@ -1719,13 +1744,13 @@ class _InstancePathResolver:
                 continue
             if query_state[0] >= self.max_visits:
                 break
-            ok, h_xf = self._walk_exact(
+            ok, h_xf, h_leaf = self._walk_exact(
                 holder, self._builder_for(holder), norm, 0, None, 0, query_state
             )
             if ok:
                 valid_holders.add(holder)
                 if fallback_owner is not None and holder == fallback_owner:
-                    fb_result = (True, h_xf)
+                    fb_result = (True, h_xf, h_leaf)
 
         if valid_holders and query_state[0] < self.max_visits:
             can_reach = set(valid_holders)
@@ -1746,16 +1771,16 @@ class _InstancePathResolver:
 
                 def walk_to_holder(cur_owner, cur_builder, parent_xf, depth):
                     if depth > 64 or cur_builder is None or query_state[0] >= self.max_visits:
-                        return False, None
+                        return False, None, None
                     if depth > 0 and cur_owner in valid_holders and depth + len(norm) <= 65:
-                        m_tail, tail_xf = self._walk_exact(
+                        m_tail, tail_xf, tail_leaf = self._walk_exact(
                             cur_owner, cur_builder, norm, 0, parent_xf, depth, query_state
                         )
                         if m_tail or query_state[0] >= self.max_visits:
-                            return m_tail, tail_xf
+                            return m_tail, tail_xf, tail_leaf
                     for inst in getattr(cur_builder, 'instances', ()):
                         if query_state[0] >= self.max_visits:
-                            return False, None
+                            return False, None, None
                         ref_idx = inst.get('ref_idx')
                         if ref_idx is None or ref_idx not in can_reach or ref_idx in active_defs:
                             continue
@@ -1770,34 +1795,40 @@ class _InstancePathResolver:
                         mat = inst.get('matrix')
                         here = multiply_matrices(parent_xf, mat) if mat else parent_xf
                         active_defs.add(ref_idx)
-                        found, found_xf = walk_to_holder(ref_idx, child_builder, here, depth + 1)
+                        found, found_xf, found_leaf = walk_to_holder(
+                            ref_idx, child_builder, here, depth + 1
+                        )
                         active_defs.remove(ref_idx)
                         if found:
-                            return True, found_xf
+                            return True, found_xf, found_leaf
                         if query_state[0] >= self.max_visits:
-                            return False, None
+                            return False, None, None
                     if cur_owner is not None:
                         prev = failed_min_depth.get(cur_owner)
                         if prev is None or depth < prev:
                             failed_min_depth[cur_owner] = depth
-                    return False, None
+                    return False, None, None
 
-                matched, xf = walk_to_holder(owner, start_builder, None, 0)
+                matched, xf, leaf_def = walk_to_holder(owner, start_builder, None, 0)
 
         if not matched and fallback_owner is not None and fallback_owner != owner:
             if fb_result is not None:
-                matched, xf = fb_result
+                matched, xf, leaf_def = fb_result
             elif query_state[0] < self.max_visits and fallback_owner in valid_holders:
                 fb_builder = self._builder_for(fallback_owner)
-                matched, xf = self._walk_exact(
+                matched, xf, leaf_def = self._walk_exact(
                     fallback_owner, fb_builder, norm, 0, None, 0, query_state
                 )
 
         if query_state[0] < self.max_visits:
-            self._resolved[key] = (matched, xf)
+            self._resolved[key] = (matched, xf, leaf_def)
+        return matched, xf, leaf_def
+
+    def resolve_path(self, owner, raw_path, fallback_owner=None):
+        matched, xf, _ = self.resolve_path_with_leaf(owner, raw_path, fallback_owner=fallback_owner)
         return matched, xf
 
-    def connection_point(self, block_payload, id2pos, owner, fallback_owner=None):
+    def connection_point(self, block_payload, id2pos, owner, fallback_owner=None, allow_face=False):
         if block_payload is None:
             return None
         blk = _tlv_find(_tlv_items(block_payload) or [], 0x5208)
@@ -1816,6 +1847,31 @@ class _InstancePathResolver:
         iid = _tlv_find(fi, 0x53FE)
         if not vid:
             return None
+        if allow_face and typ == 7:
+            pos = _tlv_find(sub, 0x520A)
+            if not pos or len(pos) != 24 or len(vid) > 8:
+                return None
+            c0, c1, c2 = struct.unpack('<3d', pos)
+            face_id = parse_var_int(bytes(vid), 0, len(vid))
+            if iid and len(iid) > 0:
+                path = _length_prefixed_ids(iid)
+                if not path:
+                    path = [bytes(iid).hex()]
+                matched, xf, leaf_def = self.resolve_path_with_leaf(
+                    owner, path, fallback_owner=fallback_owner
+                )
+                if not matched or leaf_def is None:
+                    return None
+                local = _vff_face_uv_point(self._builder_for(leaf_def), face_id, c0, c1, c2)
+                if local is None:
+                    return None
+                if xf:
+                    pt = transform_point(local, xf)
+                    if not (math.isfinite(pt[0]) and math.isfinite(pt[1]) and math.isfinite(pt[2])):
+                        return None
+                    return pt
+                return local
+            return _vff_face_uv_point(self._builder_for(owner), face_id, c0, c1, c2)
         vid_hex = bytes(vid).hex()
         local = id2pos.get(vid_hex)
         if local is None:
@@ -1830,6 +1886,84 @@ class _InstancePathResolver:
             if matched and xf:
                 return transform_point(local, xf)
         return local
+
+
+def _vff_face_uv_point(builder, face_id, c0, c1, c2):
+    if builder is None:
+        return None
+    if not (math.isfinite(c0) and math.isfinite(c1) and math.isfinite(c2)):
+        return None
+    face = builder.faces.get(face_id)
+    if face is None:
+        return None
+    loops = face.get('loops')
+    normal = face.get('normal')
+    if not (loops and loops[0] and normal and len(normal) >= 3):
+        return None
+    nx, ny, nz = normal[0], normal[1], normal[2]
+    if not (math.isfinite(nx) and math.isfinite(ny) and math.isfinite(nz)):
+        return None
+    n_len = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if not (math.isfinite(n_len) and n_len >= 1e-12):
+        return None
+    nhx, nhy, nhz = nx / n_len, ny / n_len, nz / n_len
+    pts = []
+    for edge_id, orient in loops[0]:
+        ends = builder.edges.get(edge_id)
+        if ends is None:
+            return None
+        vid = ends[0] if orient >= 0 else ends[1]
+        if vid is None:
+            return None
+        vpt = builder.vertices.get(vid)
+        if vpt is None or len(vpt) < 3:
+            return None
+        pts.append((vpt[0], vpt[1], vpt[2]))
+    if len(pts) < 3:
+        return None
+    p0x, p0y, p0z = pts[0]
+    if not (math.isfinite(p0x) and math.isfinite(p0y) and math.isfinite(p0z)):
+        return None
+    uhx = uhy = uhz = 0.0
+    found_u = False
+    for px, py, pz in pts[1:]:
+        if not (math.isfinite(px) and math.isfinite(py) and math.isfinite(pz)):
+            return None
+        dx, dy, dz = px - p0x, py - p0y, pz - p0z
+        u_len = math.sqrt(dx * dx + dy * dy + dz * dz)
+        if math.isfinite(u_len) and u_len >= 1e-12:
+            uhx, uhy, uhz = dx / u_len, dy / u_len, dz / u_len
+            found_u = True
+            break
+    if not found_u:
+        return None
+    vhx = nhy * uhz - nhz * uhy
+    vhy = nhz * uhx - nhx * uhz
+    vhz = nhx * uhy - nhy * uhx
+    u_min = u_max = 0.0
+    v_min = v_max = 0.0
+    for px, py, pz in pts[1:]:
+        if not (math.isfinite(px) and math.isfinite(py) and math.isfinite(pz)):
+            return None
+        dx, dy, dz = px - p0x, py - p0y, pz - p0z
+        du = dx * uhx + dy * uhy + dz * uhz
+        dv = dx * vhx + dy * vhy + dz * vhz
+        if du < u_min:
+            u_min = du
+        if du > u_max:
+            u_max = du
+        if dv < v_min:
+            v_min = dv
+        if dv > v_max:
+            v_max = dv
+    su = c0 * (u_max - u_min)
+    sv = c1 * (v_max - v_min)
+    rx = p0x + su * uhx + sv * vhx + c2 * nhx
+    ry = p0y + su * uhy + sv * vhy + c2 * nhy
+    rz = p0z + su * uhz + sv * vhz + c2 * nhz
+    if not (math.isfinite(rx) and math.isfinite(ry) and math.isfinite(rz)):
+        return None
+    return (rx, ry, rz)
 
 
 _ANNOTATION_TAG_RE = re.compile(rb'\xcc\x5b|\xf0\x55')
@@ -1856,11 +1990,18 @@ def _parse_one_5bcc_resolved(model_dat, view, j, id2pos, resolver, owner, fallba
         return None
     layer = ""
     hidden = False
+    material_id = None
+    text_str = ""
     base = _tlv_find(body, 0x59D8)
     if base is not None:
-        draw = _tlv_find(_tlv_items(base) or [], 0x07D0)
+        base_items = _tlv_items(base) or []
+        text_b = _tlv_find(base_items, 0x59D9)
+        if text_b:
+            text_str = bytes(text_b).decode('utf-8', errors='replace')
+        draw = _tlv_find(base_items, 0x07D0)
         if draw is not None:
             props = _tlv_items(draw) or []
+            material_id = _drawing_material(props)
             layer_b = _tlv_find(props, 0x07D2)
             if layer_b:
                 layer = str(parse_var_int(bytes(layer_b), 0, len(layer_b)))
@@ -1902,8 +2043,9 @@ def _parse_one_5bcc_resolved(model_dat, view, j, id2pos, resolver, owner, fallba
         'offset': offset_val,
         'offset_vector': offset_vector,
         'layer': layer,
+        'material_id': material_id,
         'hidden': hidden,
-        'text': '',
+        'text': text_str,
     }
 
 
@@ -1917,7 +2059,7 @@ def _parse_vff_text_resolved(model_dat, view, j, id2pos, resolver, owner):
     if val_b is None or conn_b is None:
         return None
     text_str = bytes(val_b).decode('utf-8', errors='replace')
-    pt = resolver.connection_point(conn_b, id2pos, owner)
+    pt = resolver.connection_point(conn_b, id2pos, owner, allow_face=True)
     lp_b = _tlv_find(fields, 0x55F5)
     lp = struct.unpack('<3d', lp_b) if lp_b and len(lp_b) == 24 else None
     sx_b = _tlv_find(fields, 0x55F2)
@@ -1934,9 +2076,11 @@ def _parse_vff_text_resolved(model_dat, view, j, id2pos, resolver, owner):
     display_leader = (dl_b[0] != 0) if dl_b and len(dl_b) == 1 else True
     layer = ""
     hidden = False
+    material_id = None
     draw_b = _tlv_find(fields, 0x07D0)
     if draw_b is not None:
         props = _tlv_items(draw_b) or []
+        material_id = _drawing_material(props)
         layer_b = _tlv_find(props, 0x07D2)
         if layer_b:
             layer = str(parse_var_int(bytes(layer_b), 0, len(layer_b)))
@@ -1947,6 +2091,7 @@ def _parse_vff_text_resolved(model_dat, view, j, id2pos, resolver, owner):
         'text': text_str,
         'hidden': hidden,
         'layer': layer,
+        'material_id': material_id,
         'p': pt,
         'lp': lp,
         'screen_position': screen_pos,
@@ -2073,6 +2218,58 @@ def _model_face_colors(model_dat):
     return None
 
 
+def _model_color_by_tag(model_dat) -> bool:
+    """Whether SketchUp's "Color by Tag" (``DisplayColorByLayer``) setting is
+    enabled in the model's active rendering options (openskp#697).
+
+    In 2021+ files ``model.dat`` stores the active rendering options in section
+    ``0x01FB > 0x733C``, where child ``0x7347`` is a 1-byte boolean (``0x00``
+    off, ``0x01`` on). SketchUp reads this record directly on load (mirrored as
+    ``<sty:item id="7011">`` in the active/working ``style.xml``)."""
+    n = len(model_dat)
+    at = model_dat.find(b'\xfb\x01')
+    while 0 <= at <= n - 12:
+        outer_len = struct.unpack_from('<I', model_dat, at + 2)[0]
+        if model_dat[at + 6:at + 8] == b'\x3c\x73':
+            inner_len = struct.unpack_from('<I', model_dat, at + 8)[0]
+            if outer_len >= 6 and outer_len - 6 == inner_len and at + 12 + inner_len <= n:
+                p = at + 12
+                end = p + inner_len
+                while p + 6 <= end:
+                    tag, sz = struct.unpack_from('<HI', model_dat, p)
+                    p += 6
+                    if sz > end - p:
+                        break
+                    if tag == 0x7347 and sz == 1 and model_dat[p] <= 1:
+                        return model_dat[p] == 1
+                    p += sz
+        at = model_dat.find(b'\xfb\x01', at + 1)
+    return False
+
+
+def _view_camera(record):
+    """The model's current view (FA01 > 34BC); ``None`` without eye and target."""
+    cam = _tlv_items(record) if record else None
+    if not cam:
+        return None
+    eye_b = _tlv_find(cam, 0x34BD)
+    tgt_b = _tlv_find(cam, 0x34BE)
+    if eye_b is None or len(eye_b) != 24 or tgt_b is None or len(tgt_b) != 24:
+        return None
+    up_b = _tlv_find(cam, 0x34BF)
+    fov_b = _tlv_find(cam, 0x34C4)
+    flag_b = _tlv_find(cam, 0x34C2)
+    height_b = _tlv_find(cam, 0x34C3)
+    return {
+        'eye': struct.unpack('<3d', eye_b),
+        'target': struct.unpack('<3d', tgt_b),
+        'up': struct.unpack('<3d', up_b) if up_b is not None and len(up_b) == 24 else (0.0, 0.0, 1.0),
+        'fov': struct.unpack('<d', fov_b)[0] if fov_b is not None and len(fov_b) == 8 else 35.0,
+        'parallel': bool(flag_b) and flag_b[0] == 0,
+        'ortho_height': struct.unpack('<d', height_b)[0] if height_b is not None and len(height_b) == 8 else 0.0,
+    }
+
+
 def _parse_pages(node):
     """Scenes ("pages"). The 0702 node's payload nests 6D60 > 6D61 > one
     7148 record per page:
@@ -2089,6 +2286,9 @@ def _parse_pages(node):
       ``Page.capture_flags``)
     * 714B — entities hidden in this page, in the runs 7150 uses
     * 7150 — layers hidden in this page: (u8 length, var-int layer id) runs
+
+    Each page's 6F54 also carries its entity id (DC05 > DE05), and 6D62 next to
+    6D61 holds the id of the scene selected when the model was saved.
     """
     if node is None:
         return []
@@ -2118,7 +2318,9 @@ def _parse_pages(node):
     for t60, p60 in _tlv_items(node['payload']) or []:
         if t60 != 0x6D60:
             continue
-        for t61, p61 in _tlv_items(p60) or []:
+        t61_items = _tlv_items(p60) or []
+        selected_id = sub(t61_items, 0x6D62)
+        for t61, p61 in t61_items:
             if t61 != 0x6D61:
                 continue
             for t48, p48 in _tlv_items(p61) or []:
@@ -2130,7 +2332,7 @@ def _parse_pages(node):
                 page = {'name': '', 'eye': None, 'target': None, 'up': None,
                         'fov': 35.0, 'parallel': False, 'ortho_height': 0.0,
                         'hidden_layer_ids': [], 'hidden_entity_ids': [],
-                        'capture_flags': None}
+                        'selected': False, 'capture_flags': None}
                 flags = sub(items, 0x7149)
                 if flags is not None and len(flags) == 4:
                     page['capture_flags'] = struct.unpack('<I', flags)[0]
@@ -2138,6 +2340,10 @@ def _parse_pages(node):
                 name = sub(head, 0x6F55)
                 if name:
                     page['name'] = name.decode('utf-8', errors='replace')
+                if selected_id is not None:
+                    ids = sub(head, 0x05DC)
+                    id_bytes = sub(_tlv_items(ids), 0x05DE) if ids is not None else None
+                    page['selected'] = bool(id_bytes is not None and id_bytes == selected_id)
                 cam_wrap = _tlv_items(sub(items, 0x714A) or b'')
                 cam = _tlv_items(sub(cam_wrap, 0x34BC) or b'') if cam_wrap else None
                 if cam:
@@ -2313,6 +2519,15 @@ def _direct_child(children, tag):
         if c.tag == tag:
             return c
     return None
+
+
+def _drawing_hidden(record_node):
+    """Display-flags hidden bit of a drawing-element record, else False."""
+    drawing = _find_tag(record_node.children, 'D007')
+    if drawing is None:
+        return False
+    flags = _find_tag(drawing.children, 'D307')
+    return bool(flags is not None and flags.payload and (flags.payload[0] & 1))
 
 
 def _extract_geometry_nodes(elements, builder):
@@ -2630,6 +2845,31 @@ def _extract_geometry_nodes(elements, builder):
                     'hidden': cp_hidden,
                 })
 
+        elif tag == '5C44':
+            plane_node = _find_tag(el.children, '5D44')
+            name_node = _find_tag(el.children, '5E44')
+            symbol_node = _find_tag(el.children, '5F44')
+            layer_node = _find_tag(el.children, 'D207')
+            sp_layer_id = (
+                parse_var_int(layer_node.payload, 0, len(layer_node.payload))
+                if layer_node and layer_node.payload
+                else None
+            )
+            plane = (
+                [0.0, 0.0, 1.0, 0.0]
+                if plane_node is None or len(plane_node.payload) != 32
+                else list(struct.unpack('<4d', plane_node.payload))
+            )
+            builder.section_planes.append({
+                'plane': plane,
+                'name': name_node.payload.decode('utf-8', errors='replace')
+                        if name_node is not None else '',
+                'label': symbol_node.payload.decode('utf-8', errors='replace')
+                         if symbol_node is not None else '',
+                'hidden': _drawing_hidden(el),
+                'layer_id': sp_layer_id,
+            })
+
         elif tag == '2C4C':
             # A Curve (384A: its entity id and edge count) and, when the curve
             # is an arc, 2D4C: 16 doubles - center, normal, the plane
@@ -2922,7 +3162,36 @@ def _validate_zip_entry_size(zf: "zipfile.ZipFile", name: str) -> None:
 # version, save path, and thumbnail references, none of which any parser
 # currently surfaces either.
 _META_WRAPPER_TAG = b'\x64\x00'
+_META_MODEL_NAME_TAG = b'\x6A\x00'
+_META_MODEL_DESC_TAG = b'\x6B\x00'
 _META_UNITS_TAG = b'\x6D\x00'
+
+
+def _read_meta_name_desc(meta_bytes: bytes) -> tuple[Optional[str], Optional[str]]:
+    """Extract ``(model_name, model_description)`` from ``meta/meta.dat`` when present."""
+    start, end = 0, len(meta_bytes)
+    for _ in range(_MAX_TLV_DEPTH + 1):
+        pos = start
+        inner = None
+        m_name: Optional[str] = None
+        m_desc: Optional[str] = None
+        while pos + 6 <= end:
+            tag = meta_bytes[pos:pos + 2]
+            size = struct.unpack_from('<I', meta_bytes, pos + 2)[0]
+            if pos + 6 + size > end:
+                break
+            if tag == _META_WRAPPER_TAG:
+                inner = (pos + 6, pos + 6 + size)
+                break
+            if tag == _META_MODEL_NAME_TAG:
+                m_name = meta_bytes[pos + 6:pos + 6 + size].decode('utf-8', errors='replace')
+            elif tag == _META_MODEL_DESC_TAG:
+                m_desc = meta_bytes[pos + 6:pos + 6 + size].decode('utf-8', errors='replace')
+            pos += 6 + size
+        if inner is None:
+            return m_name, m_desc
+        start, end = inner
+    return None, None
 
 
 def _read_meta_units(meta_bytes: bytes):
@@ -2989,6 +3258,18 @@ def _extract_texture(zf, xml_name, mat_elem, ns):
     except ValueError:
         y_scale = 0.0
 
+    avg_color = None
+    avg_color_raw = (tex_elem.get('avgColor') or '').strip()
+    if avg_color_raw.isdigit():
+        packed_avg = int(avg_color_raw)
+        if 0 <= packed_avg <= 0xFFFFFFFF:
+            avg_color = (
+                packed_avg & 0xFF,
+                (packed_avg >> 8) & 0xFF,
+                (packed_avg >> 16) & 0xFF,
+                (packed_avg >> 24) & 0xFF,
+            )
+
     folder = xml_name.rsplit('/', 1)[0]
     data = None
     candidate = folder + '/' + filename if filename else None
@@ -3021,8 +3302,11 @@ def _extract_texture(zf, xml_name, mat_elem, ns):
                 if not filename:
                     filename = cand.rsplit('/', 1)[-1]
                 break
-    return {'filename': filename, 'x_scale': x_scale, 'y_scale': y_scale,
-            'data': data}
+    res = {'filename': filename, 'x_scale': x_scale, 'y_scale': y_scale,
+           'data': data}
+    if avg_color is not None:
+        res['avg_color'] = avg_color
+    return res
 
 
 # ── Full parse pipeline ──────────────────────────────────────────────────
@@ -3081,7 +3365,7 @@ def full_parse(skp_path: str) -> Dict[str, Any]:
     try:
         (layer_colors, layer_hidden, materials, materials_by_folder,
          raw_material_entries, thumbnail_data, units, styles,
-         model_dat) = _read_vff_zip(skp_path)
+         model_dat, meta_name, meta_desc) = _read_vff_zip(skp_path)
     except (SkpParseError, FileNotFoundError, PermissionError, IsADirectoryError,
             RecursionError, MemoryError):
         raise
@@ -3103,12 +3387,53 @@ def full_parse(skp_path: str) -> Dict[str, Any]:
     # itself. See iter_top_level_lazy() for the mechanics.
 
     layer_id_to_name = {}
+    layer_styles = {}
+    line_styles = {}
+    layer_folder_to_name = {}
     material_id_to_name = {}
     defs_dict = {}
     root_builder = _GeometryBuilder()
     model_attribute_dicts = {}
     vertex_positions = {}
     page_node = None
+    camera = None
+    current_style = {'folder': '', 'working_copy': '', 'modified': False}
+
+    def parse_current_style(catalog: bytes):
+        def _field(entry: bytes, wanted: str):
+            for t, v in _tlv_flat(entry):
+                if t == wanted:
+                    return v
+            return None
+
+        listed = []
+        current_id = None
+        out = {'folder': '', 'working_copy': '', 'modified': False}
+        for ctag, cval in _tlv_flat(catalog):
+            if ctag == '7969':
+                for etag, entry in _tlv_flat(cval):
+                    if etag != '6C6B':
+                        continue
+                    nm = _field(entry, '6F6B')
+                    ids = _field(entry, 'DC05')
+                    eid = _field(ids, 'DE05') if ids is not None else None
+                    if nm is not None and eid is not None:
+                        listed.append((eid, nm.decode('utf-8', errors='replace')))
+            elif ctag == '7A69':
+                current_id = cval
+            elif ctag == '7C69':
+                out['modified'] = bool(cval and cval[0] != 0)
+            elif ctag == '7B69':
+                for etag, entry in _tlv_flat(cval):
+                    if etag == '6C6B':
+                        nm = _field(entry, '6F6B')
+                        if nm is not None:
+                            out['working_copy'] = nm.decode('utf-8', errors='replace')
+        if current_id is not None:
+            for eid, folder_name in listed:
+                if eid == current_id:
+                    out['folder'] = folder_name
+        return out
 
     def entity_key(payload):
         # DC05 payload -> persistent id: either a DE05 var-int wrapper or the
@@ -3118,11 +3443,26 @@ def full_parse(skp_path: str) -> Dict[str, Any]:
             return parse_var_int(payload, 6, de05_len)
         return parse_var_int(payload, 0, len(payload))
 
+    def collect_line_styles_buf(payload):
+        for rtag, rbody in _tlv_flat(payload):
+            if rtag == '7640':
+                ls_id = 0
+                ls_name = ''
+                for ctag, cbody in _tlv_flat(rbody):
+                    if ctag == 'DC05' and cbody:
+                        ls_id = entity_key(cbody)
+                    elif ctag == '7740':
+                        ls_name = cbody.decode('utf-8', errors='replace')
+                if ls_id and ls_name:
+                    line_styles[ls_id] = ls_name
+            elif rbody:
+                collect_line_styles_buf(rbody)
+
     def walk(nodes):
         """One pre-order pass over a top-level record's subtree, doing the
         work that used to take separate full traversals: layers (993A),
-        materials (C832), component definitions (7C15), vertex positions
-        (C409), and the first scenes node (0702)."""
+        line styles (0802), materials (C832), component definitions (7C15),
+        vertex positions (C409), and the first scenes node (0702)."""
         nonlocal page_node
         for el in nodes:
             tag = el.tag
@@ -3139,6 +3479,26 @@ def full_parse(skp_path: str) -> Dict[str, Any]:
                             l_id = entity_key(dc05.payload)
                             l_name = name_node.payload.decode('utf-8', errors='replace')
                             layer_id_to_name[l_id] = l_name
+                            mat_wrap = _find_tag(kids, '8F3C')
+                            if mat_wrap and len(mat_wrap.payload) >= 6:
+                                pl = mat_wrap.payload
+                                pos = 0
+                                while pos <= len(pl) - 6:
+                                    sub_size = read_u32(pl, pos + 2)
+                                    if pos + 6 + sub_size > len(pl):
+                                        break
+                                    if pl[pos] == 0xC8 and pl[pos + 1] == 0x32:
+                                        ip = pos + 6
+                                        iend = pos + 6 + sub_size
+                                        while ip <= iend - 6:
+                                            i_size = read_u32(pl, ip + 2)
+                                            if ip + 6 + i_size > iend:
+                                                break
+                                            if pl[ip] == 0xCC and pl[ip + 1] == 0x32:
+                                                folder = pl[ip + 6:ip + 6 + i_size].decode('utf-8', errors='replace')
+                                                layer_folder_to_name[folder] = l_name
+                                            ip += 6 + i_size
+                                    pos += 6 + sub_size
                             # 8E3C: a single byte, 1 = hidden / 0 = visible -
                             # confirmed byte-for-byte against a real
                             # production file's own Tags panel (openskp
@@ -3150,6 +3510,15 @@ def full_parse(skp_path: str) -> Dict[str, Any]:
                             hidden_node = _find_tag(kids, '8E3C')
                             if hidden_node and hidden_node.payload:
                                 layer_hidden[l_name] = hidden_node.payload[0] == 1
+                            style_node = _find_tag(kids, '913C')
+                            if style_node and style_node.payload:
+                                sid = entity_key(style_node.payload)
+                                if sid:
+                                    layer_styles[l_name] = sid
+
+            elif tag == '0802':
+                if el.payload:
+                    collect_line_styles_buf(el.payload)
 
             elif tag == 'C832':
                 # Material ID -> name
@@ -3163,6 +3532,7 @@ def full_parse(skp_path: str) -> Dict[str, Any]:
                 # Component definitions
                 guid = None
                 name = None
+                desc = ''
                 faces_camera = False
                 shadows_face_sun = False
                 is_image = False
@@ -3173,6 +3543,8 @@ def full_parse(skp_path: str) -> Dict[str, Any]:
                         guid = guid_from_windows_bytes(child.payload)
                     elif ctag == '7E15':
                         name = child.payload.decode('utf-8', errors='replace')
+                    elif ctag == '7F15':
+                        desc = child.payload.decode('utf-8', errors='replace')
                     elif ctag == '581B':
                         # Component behavior flags: sub-TLV 5D1B == 1 marks
                         # "always faces camera" (2D people/tree cut-outs);
@@ -3205,6 +3577,7 @@ def full_parse(skp_path: str) -> Dict[str, Any]:
                 if compact_geometry:
                     builder._compact_geometry()
                 defs_dict[ent_id] = {'guid': guid, 'name': name,
+                                     'description': desc,
                                      'always_faces_camera': faces_camera,
                                      'shadows_face_sun': shadows_face_sun,
                                      'is_image': is_image, 'is_group': is_group,
@@ -3239,11 +3612,35 @@ def full_parse(skp_path: str) -> Dict[str, Any]:
             if children:
                 walk(children)
 
+    model_props_0902 = {}
     for index, total, el in iter_top_level_lazy(
             model_dat, 0, len(model_dat), CONTAINER_TAGS, _geometry=True):
         try:
             walk([el])
-            if el.tag == 'F601':
+            if el.tag == 'FA01':
+                for ftag, fbody in _tlv_flat(el.payload):
+                    if ftag == 'BC34':
+                        camera = _view_camera(fbody)
+            elif el.tag == '0602':
+                for ftag, fbody in _tlv_flat(el.payload):
+                    if ftag == '7869':
+                        current_style = parse_current_style(fbody)
+            elif el.tag == '0902' and el.payload and (meta_name is None or meta_desc is None):
+                try:
+                    for n_top in parse_tlv_recursive(el.payload, 0, len(el.payload), _PROP_CONTAINER_TAGS):
+                        for n_b2 in n_top.children:
+                            for idx_b, n_b3 in enumerate(n_b2.children):
+                                if n_b3.tag == 'B436' and n_b3.payload == b'ModelProperties' and idx_b + 1 < len(n_b2.children):
+                                    cur_k = None
+                                    for ne in n_b2.children[idx_b + 1].children:
+                                        if ne.tag == 'B636':
+                                            cur_k = ne.payload.decode('utf-8', errors='replace')
+                                        elif ne.tag == 'A438' and cur_k is not None:
+                                            model_props_0902[cur_k] = _decode_vff_attr_value(ne)
+                                            cur_k = None
+                except Exception:
+                    pass
+            elif el.tag == 'F601':
                 _extract_geometry_nodes(el.children, root_builder)
                 model_attribute_dicts = entity_attribute_dictionaries(el.children)
         except (SkpParseError, RecursionError, MemoryError):
@@ -3265,11 +3662,23 @@ def full_parse(skp_path: str) -> Dict[str, Any]:
         skp_path, len(defs_dict), time.monotonic() - t0,
     )
 
+    for st in styles:
+        sfolder = st.get('folder', '')
+        st['active'] = bool(current_style['folder'] and sfolder == current_style['folder'])
+        st['modified'] = bool(st['active'] and current_style['modified'])
+        st['working_copy'] = bool(current_style['working_copy'] and sfolder == current_style['working_copy'])
+
+    layer_line_styles = {
+        l_name: line_styles[sid]
+        for l_name, sid in layer_styles.items()
+        if sid in line_styles
+    }
+
     real_material_folders = set(material_id_to_name.values())
     for folder_name, mat_obj, rgb in raw_material_entries:
         mat_name = mat_obj['name']
-        if mat_name.startswith('Layer_') and folder_name not in real_material_folders:
-            tag_name = mat_name[6:]
+        if (folder_name in layer_folder_to_name or mat_name.startswith('Layer_')) and folder_name not in real_material_folders:
+            tag_name = layer_folder_to_name.get(folder_name, mat_name[6:])
             layer_colors[tag_name] = rgb
             layer_hidden.setdefault(tag_name, False)
         else:
@@ -3312,14 +3721,34 @@ def full_parse(skp_path: str) -> Dict[str, Any]:
     except Exception:
         logger.debug("Failed to parse model face colours", exc_info=True)
         face_colors = None
+    try:
+        color_by_tag = _model_color_by_tag(model_dat)
+    except (RecursionError, MemoryError):
+        raise
+    except Exception:
+        logger.debug("Failed to parse model color_by_tag", exc_info=True)
+        color_by_tag = False
+
+    resolved_model_name = (
+        meta_name if meta_name is not None
+        else (model_props_0902.get('Name') if isinstance(model_props_0902.get('Name'), str) else '')
+    )
+    resolved_model_desc = (
+        meta_desc if meta_desc is not None
+        else (model_props_0902.get('Description') if isinstance(model_props_0902.get('Description'), str) else '')
+    )
 
     return {
+        'model_name': resolved_model_name,
+        'model_description': resolved_model_desc,
         'model_attribute_dictionaries': model_attribute_dicts,
         'version': version,
         'layer_colors': layer_colors,
         'layer_hidden': layer_hidden,
+        'layer_line_styles': layer_line_styles,
         'layer_id_to_name': layer_id_to_name,
         'pages': pages,
+        'camera': camera,
         'dimensions': dimensions,
         'material_id_to_name': material_id_to_name,
         'materials': materials,
@@ -3328,9 +3757,119 @@ def full_parse(skp_path: str) -> Dict[str, Any]:
         'thumbnail_data': thumbnail_data,
         'styles': styles,
         'face_colors': face_colors,
+        'color_by_tag': color_by_tag,
         'unread_root_entities': 0,
         'units': units,
     }
+
+
+_XML_ENTITY_RE = re.compile(r'&(lt|gt|amp|apos|quot|#\d+|#x[0-9a-fA-F]+);')
+_MATERIAL_TAG_RE = re.compile(r'<(?:[A-Za-z_][\w.-]*:)?material\b([^>]*)>', re.IGNORECASE)
+_MATERIAL_NAME_ATTR_RE = re.compile(r'(?:^|\s)name\s*=\s*(?:"([^"]*)"|\'([^\']*)\')', re.IGNORECASE)
+_STYLE_TAG_RE = re.compile(r'<(?:[A-Za-z_][\w.-]*:)?style\b([^>]*)>', re.IGNORECASE)
+_STYLE_ITEM_RE = re.compile(
+    r'<(?:[A-Za-z_][\w.-]*:)?item\b([^>]*)>([\s\S]*?)</(?:[A-Za-z_][\w.-]*:)?item>',
+    re.IGNORECASE,
+)
+_STYLE_VARIANT_RE = re.compile(
+    r'<(?:[A-Za-z_][\w.-]*:)?variant\b([^>]*)>([\s\S]*?)</(?:[A-Za-z_][\w.-]*:)?variant>',
+    re.IGNORECASE,
+)
+
+
+def _xml_attr(attrs: str, attr_name: str) -> str:
+    m = re.search(rf'(?:^|\s){re.escape(attr_name)}\s*=\s*(?:"([^"]*)"|\'([^\']*)\')', attrs, re.IGNORECASE)
+    if not m:
+        return ''
+    raw = m.group(1) if m.group(1) is not None else m.group(2)
+    return _decode_xml_entities_raw(raw)
+
+
+def _parse_style_xml_bytes(raw_bytes: bytes, folder: str):
+    ET.fromstring(raw_bytes)
+    xml = raw_bytes.decode('utf-8', errors='replace')
+    m = _STYLE_TAG_RE.search(xml)
+    if not m:
+        return None
+    s_attrs = m.group(1)
+    name = _xml_attr(s_attrs, 'name')
+    description = _xml_attr(s_attrs, 'desc')
+    colors = {}
+    items = {}
+    for im in _STYLE_ITEM_RE.finditer(xml):
+        id_str = _xml_attr(im.group(1), 'id')
+        try:
+            iid = int(id_str)
+        except ValueError:
+            continue
+        if iid < 0:
+            continue
+        vm = _STYLE_VARIANT_RE.search(im.group(2))
+        if not vm:
+            continue
+        type_str = _xml_attr(vm.group(1), 'type')
+        try:
+            vtype = int(type_str)
+        except ValueError:
+            vtype = 0
+        vval = vm.group(2).strip(' \t\r\n')
+        if iid in (2002, 2003):
+            try:
+                v = int(vval) & 0xFFFFFFFF
+                colors[iid] = (v & 255, (v >> 8) & 255, (v >> 16) & 255)
+            except ValueError:
+                pass
+        items[iid] = {'type': vtype, 'value': vval}
+    return {
+        'name': name,
+        'description': description,
+        'front_color': colors.get(2002),
+        'back_color': colors.get(2003),
+        'items': items,
+        'folder': folder,
+        'active': False,
+        'working_copy': False,
+        'modified': False,
+    }
+
+
+def _decode_xml_entities_raw(value: str) -> str:
+    def _sub(m: re.Match[str]) -> str:
+        ent = m.group(1)
+        if ent == 'lt':
+            return '<'
+        if ent == 'gt':
+            return '>'
+        if ent == 'amp':
+            return '&'
+        if ent == 'apos':
+            return "'"
+        if ent == 'quot':
+            return '"'
+        if ent.startswith('#'):
+            try:
+                cp = int(ent[2:], 16) if ent[1] in ('x', 'X') else int(ent[1:], 10)
+                return chr(cp) if 0 <= cp <= 0x10FFFF else m.group(0)
+            except ValueError:
+                return m.group(0)
+        return m.group(0)
+
+    return _XML_ENTITY_RE.sub(_sub, value)
+
+
+def _extract_raw_material_xml_name(xml_data: bytes) -> Optional[str]:
+    """Read <...:material name="..."> preserving tabs and line breaks as
+    SketchUp's SUMaterialGetName does (XML 1.0 §2.11 EOL normalization +
+    entity decoding, without ElementTree's §3.3.3 whitespace folding)."""
+    text = xml_data.decode('utf-8', errors='replace')
+    tm = _MATERIAL_TAG_RE.search(text)
+    if tm is None:
+        return None
+    am = _MATERIAL_NAME_ATTR_RE.search(tm.group(1))
+    if am is None:
+        return None
+    raw = am.group(1) if am.group(1) is not None else am.group(2)
+    return _decode_xml_entities_raw(raw.replace('\r\n', '\n').replace('\r', '\n'))
 
 
 def _read_vff_zip(skp_path: str):
@@ -3362,7 +3901,8 @@ def _read_vff_zip(skp_path: str):
                     root = ET.fromstring(xml_data)
                     mat_elem = root.find('.//mat:material', MAT_NS)
                     if mat_elem is not None:
-                        mat_name = mat_elem.get('name', 'unknown')
+                        raw_mat_name = _extract_raw_material_xml_name(xml_data)
+                        mat_name = raw_mat_name if raw_mat_name is not None else mat_elem.get('name', 'unknown')
                         r = int(mat_elem.get('colorRed', 128))
                         g = int(mat_elem.get('colorGreen', 128))
                         b = int(mat_elem.get('colorBlue', 128))
@@ -3407,10 +3947,14 @@ def _read_vff_zip(skp_path: str):
         # Units (meta/meta.dat) - VFF-only; legacy files carry no equivalent
         # container.
         units = None
+        meta_name = None
+        meta_desc = None
         if 'meta/meta.dat' in zf.namelist():
             try:
                 _validate_zip_entry_size(zf, 'meta/meta.dat')
-                units = _read_meta_units(zf.read('meta/meta.dat'))
+                meta_bytes = zf.read('meta/meta.dat')
+                units = _read_meta_units(meta_bytes)
+                meta_name, meta_desc = _read_meta_name_desc(meta_bytes)
             except Exception:
                 units = None
                 logger.debug("Failed to read units from meta/meta.dat", exc_info=True)
@@ -3426,31 +3970,18 @@ def _read_vff_zip(skp_path: str):
                 continue
             try:
                 _validate_zip_entry_size(zf, name)
-                sroot = ET.fromstring(zf.read(name))
+                raw_style_xml = zf.read(name)
+                folder = name[7:-10] if len(name) > 17 else ''
+                parsed_st = _parse_style_xml_bytes(raw_style_xml, folder)
             except (ET.ParseError, DefusedXmlException):
                 continue
-            STY = '{http://sketchup.google.com/schemas/sketchup/1.0/style}'
-            TYP = '{http://sketchup.google.com/schemas/1.0/types}'
-            style_el = sroot.find(f'{STY}style')
-            if style_el is None:
-                continue
-            colors = {}
-            for item in style_el.findall(f'{STY}item'):
-                iid = item.get('id')
-                var = item.find(f'{TYP}variant')
-                if iid in ('2002', '2003') and var is not None and var.text:
-                    try:
-                        v = int(var.text) & 0xFFFFFFFF
-                    except ValueError:
-                        continue
-                    colors[iid] = (v & 255, (v >> 8) & 255, (v >> 16) & 255)
-            styles.append({'name': style_el.get('name', ''),
-                           'front_color': colors.get('2002'),
-                           'back_color': colors.get('2003')})
+            if parsed_st is not None:
+                styles.append(parsed_st)
 
         logger.debug("Parsed %d materials, %d styles", len(materials), len(styles))
 
         _validate_zip_entry_size(zf, 'model.dat')
         model_dat = zf.read('model.dat')
     return (layer_colors, layer_hidden, materials, materials_by_folder,
-            raw_material_entries, thumbnail_data, units, styles, model_dat)
+            raw_material_entries, thumbnail_data, units, styles, model_dat,
+            meta_name, meta_desc)

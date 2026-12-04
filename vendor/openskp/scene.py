@@ -23,7 +23,7 @@ import re
 import time
 from array import array
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import _core
 from ._curves import (
@@ -375,6 +375,9 @@ def build_scene(
     include_curve_sets: bool = True,
     original_textures: bool = False,
     unpainted_faces: str = "style",
+    include_hidden: bool = False,
+    *,
+    _bake_colorized_textures: bool = True,
 ) -> Scene:
     """Bake every instance actually placed in ``parsed`` (the output of
     :func:`openskp._core.full_parse` / ``full_parse_legacy``) into
@@ -405,6 +408,7 @@ def build_scene(
             leaves a spatial skeleton with nothing in it.
         original_textures: See :meth:`SkpFile.build_scene`.
         unpainted_faces: See :meth:`SkpFile.build_scene`.
+        include_hidden: See :meth:`SkpFile.build_scene`.
 
     Returns:
         A populated :class:`Scene`.
@@ -514,6 +518,7 @@ def build_scene(
         material_name: Optional[str] = None,
         colorized: bool = False,
         colorize_type: int = 0,
+        avg_rgb: Optional[Tuple[int, int, int]] = None,
     ) -> int:
         # The texture is part of the identity, not just the color: two
         # different images can average to the same RGB (real files do
@@ -522,6 +527,7 @@ def build_scene(
         # differently named SketchUp materials stay two materials.
         effective_colorized = bool(colorized) and texture_index is not None
         effective_colorize_type = int(colorize_type) if effective_colorized else 0
+        effective_avg_rgb = avg_rgb if effective_colorized else None
         key = (
             color,
             double_sided,
@@ -530,6 +536,7 @@ def build_scene(
             material_name,
             effective_colorized,
             effective_colorize_type,
+            effective_avg_rgb,
         )
         if key in color_to_material_index:
             return color_to_material_index[key]
@@ -550,9 +557,13 @@ def build_scene(
             mat_dict["name"] = material_name
         if effective_colorized:
             # See openskp.instanced_scene's get_material_index.
-            mat_dict["extras"] = {
-                "sketchup": {"colorized": True, "colorize_type": effective_colorize_type}
+            skp_extras: Dict[str, Any] = {
+                "colorized": True,
+                "colorize_type": effective_colorize_type,
             }
+            if effective_avg_rgb is not None:
+                skp_extras["avg_color"] = list(effective_avg_rgb)
+            mat_dict["extras"] = {"sketchup": skp_extras}
         if double_sided:
             mat_dict["doubleSided"] = True
         # glTF's default alphaMode is OPAQUE, which tells a conformant
@@ -576,19 +587,25 @@ def build_scene(
         color_to_material_index[key] = idx
         return idx
 
-    face_layer_summary_cache: Dict[Any, Tuple[Optional[str], Optional[str]]] = {}
+    def resolve_face_tag_color(layer_id: Any) -> Optional[Tuple[int, int, int]]:
+        fname = layer_id_to_name.get(layer_id, "") if layer_id else ""
+        if fname and fname != "Layer0":
+            return get_layer_color(fname)
+        return None
 
-    def _face_layer_summary(def_id: Any) -> Tuple[Optional[str], Optional[str]]:
+    face_layer_summary_cache: Dict[Any, Tuple[Optional[str], bool]] = {}
+
+    def _face_layer_summary(def_id: Any) -> Tuple[Optional[str], bool]:
         hit = face_layer_summary_cache.get(def_id)
         if hit is not None or def_id in face_layer_summary_cache:
             return hit  # type: ignore[return-value]
         d = defs_dict.get(def_id)
         if d is None or not d["builder"].faces:
-            res: Tuple[Optional[str], Optional[str]] = (None, None)
+            res: Tuple[Optional[str], bool] = (None, False)
             face_layer_summary_cache[def_id] = res
             return res
-        counts: Dict[Any, int] = {}
         all_same = True
+        has_untagged = False
         common_name: Optional[str] = None
         for f in d["builder"].faces.values():
             lid = f.get("layer")
@@ -596,18 +613,14 @@ def build_scene(
             if fname == "Layer0":
                 fname = ""
             if fname:
-                counts[lid] = counts.get(lid, 0) + 1
                 if common_name is None:
                     common_name = fname
                 elif fname != common_name:
                     all_same = False
             else:
                 all_same = False
-        uniform_layer = common_name if all_same else None
-        majority_layer = (
-            layer_id_to_name.get(max(counts, key=counts.get)) if counts else None
-        )
-        res = (uniform_layer, majority_layer)
+                has_untagged = True
+        res = (common_name if all_same else None, has_untagged)
         face_layer_summary_cache[def_id] = res
         return res
 
@@ -623,7 +636,7 @@ def build_scene(
         if d is None:
             return []
         builder = d["builder"]
-        uniform_layer, majority_layer = _face_layer_summary(def_id)
+        uniform_layer, _ = _face_layer_summary(def_id)
         mesh_layer = (
             (uniform_layer if uniform_layer is not None else parent_layer)
             if parent_layer == "Layer0"
@@ -634,16 +647,18 @@ def build_scene(
             # An untagged (Layer0) placement's own mesh takes its faces' tag
             # only when every face of the definition has the same tag (other
             # than Layer0); tagged placements keep their own or inherited tag,
-            # and child instances never inherit a face's tag. For
-            # unpainted_faces="tag" and files without style face colours, the
-            # majority face tag still supplies the unpainted fallback colour.
+            # and child instances never inherit a face's tag. In tag mode, each
+            # unpainted face resolves its own tag colour first and falls back to
+            # parent_layer when untagged (#697).
+            face_tag_color_fn: Optional[Callable[[Any], Optional[Tuple[int, int, int]]]] = None
             if inherited_color is not None:
                 fallback_color = fallback_back_color = inherited_color
             elif style_colors is not None:
                 fallback_color, fallback_back_color = style_colors
             else:
-                color_layer = majority_layer if majority_layer is not None else parent_layer
-                fallback_color = fallback_back_color = get_layer_color(color_layer)
+                fallback_color = fallback_back_color = get_layer_color(parent_layer)
+                if inherited_material is None:
+                    face_tag_color_fn = resolve_face_tag_color
             face_groups = build_local_face_groups(
                 builder,
                 FaceGroupContext(
@@ -655,6 +670,8 @@ def build_scene(
                     definition_id=def_id,
                     fallback_material=inherited_material,
                     fallback_back_color=fallback_back_color,
+                    face_tag_color=face_tag_color_fn,
+                    include_hidden=include_hidden,
                 ),
             )
 
@@ -732,6 +749,7 @@ def build_scene(
                 material_index = get_material_index(
                     face_color, double_sided, tex_index, transparency,
                     material_name, group["colorized"], group["colorize_type"],
+                    group.get("avg_rgb"),
                 )
                 glb_primitives.append(
                     GlbPrimitive(
@@ -809,6 +827,10 @@ def build_scene(
 
         child_instances_info: List[InstanceNode] = []
         for inst in builder.instances:
+            if not include_hidden and inst.get("hidden"):
+                # SketchUp's own *Hide* on a group or component placement
+                # hides everything under it.
+                continue
             ref_idx = inst["ref_idx"]
             inst_matrix = inst["matrix"]
             new_matrix = _core.multiply_matrices(current_matrix, inst_matrix)
@@ -847,9 +869,10 @@ def build_scene(
                 d107 = next((c for c in d007["children"] if c["tag"] == "D107"), None)
                 if d107:
                     inst_mat_id = _core.parse_var_int(d107["payload"], 0, len(d107["payload"]))
-                    mat_name = material_id_to_name.get(inst_mat_id)
-                    mat = materials.get(mat_name) or materials_by_folder.get(mat_name)
-                    if mat:
+                    mat = resolve_material(
+                        inst_mat_id, material_id_to_name, materials, materials_by_folder
+                    )
+                    if mat is not None:
                         c = mat["color"]
                         inst_color = (c["r"], c["g"], c["b"])
                         inst_material = mat
@@ -997,6 +1020,13 @@ def build_scene(
         children=root_children,
         path="ROOT",
     )
+
+    if _bake_colorized_textures and textures:
+        from .export import glb as _glb_mod
+
+        textures, gltf_materials = _glb_mod._bake_scene_textures(
+            textures, gltf_materials, log=logger
+        )
 
     logger.info(
         "Scene build complete: %d instances, %d meshes, %d primitives, "

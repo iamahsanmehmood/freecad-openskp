@@ -2,13 +2,11 @@
 
 This is a genuine, from-scratch binary writer for the same MFC ``CArchive``
 object-stream format :mod:`openskp.legacy` reads - built by inverting that
-reader's own, already-proven decoding logic (the class-ref/back-ref
-protocol, entity preambles, drawbase records), then validated against real
-desktop SketchUp until it produced files SketchUp actually opens correctly,
-not just files OpenSKP's own reader accepts. No SketchUp SDK is called at
-runtime; this module never links against or shells out to any proprietary
-library. See the scaffold note below for the one place SDK-authored bytes
-are involved, and how.
+reader's own decoding logic (the class-ref/back-ref protocol, entity preambles,
+drawbase records) and constructing the empty SketchUp 2017 document in code via
+:mod:`openskp._blank_document`. No SketchUp SDK is called at runtime and no
+SDK-written file or byte blob is bundled; this module never links against or
+shells out to any proprietary library.
 
 **Scope (deliberately limited for this first version):**
 
@@ -56,48 +54,33 @@ are involved, and how.
 * Coordinates are in **inches** - SketchUp's own native internal unit for
   this era of the format. Converting from another unit is the caller's
   responsibility for now.
-* Every file opens to the standard "Iso" view (parallel projection,
-  looking at the origin from the (1, -1, 1) octant) rather than the
-  blank scaffold's own arbitrary default camera - see
-  ``_ISO_CAMERA_PREFIX_PATCH`` below. Not configurable yet.
+* Every new file opens in OpenSKP's default 3D perspective start view
+  (looking at the world origin from ``(90, -120, 80)`` inches with a 35°
+  vertical field of view), synthesized directly in
+  :func:`openskp._blank_document.build_blank_v17`.
 * Scenes - a named camera plus the layers it hides, switched with one
   click in SketchUp's Scenes tabs - via :meth:`SkpBuilder.add_scene`.
   Each captures everything, as SketchUp's own new scenes do; the file
   still opens in the model camera above, with the first scene selected.
-* This module itself only ever builds a brand-new file from its own
-  blank scaffold - it has no notion of an existing input file at all
-  (real SketchUp does not simply append to a file on save, it
-  re-serializes the whole document, so there is no stable "original
-  bytes + appended bytes" structure to target the way there is for the
-  blank scaffold below). :mod:`openskp.edit` builds on top of this
-  module and :mod:`openskp.legacy` to load an *existing* legacy file by
-  fully parsing it and replaying its content back through this module's
-  own API - see that module's docstring for the exact scope and gaps.
+* This module builds a brand-new file starting from the empty classic v17
+  document constructed by :func:`openskp._blank_document.build_blank_v17` -
+  it has no notion of an existing input file at all (real SketchUp does
+  not simply append to a file on save, it re-serializes the whole
+  document). :mod:`openskp.edit` builds on top of this module and
+  :mod:`openskp.legacy` to load an *existing* legacy file by fully parsing
+  it and replaying its content back through this module's own API - see
+  that module's docstring for the exact scope and gaps.
 
-**The blank scaffold, and why it's there.** Every legacy ``.skp`` file
-carries a header/material-manager/style-and-font-manager region this
-project has not fully reverse-engineered - only enough of it is understood
-to preserve it byte-for-byte and correctly renumber the handful of internal
-references inside it that shift when new geometry is inserted (see
-``_TAIL_REF_POSITIONS`` below). Rather than guess at synthesizing that
-region from scratch, new files are built by splicing genuinely-written
-geometry into a bundled minimal empty-document template
-(``_scaffold/blank_v17.skp``).
-
-That template's bytes came from Trimble's own official SketchUp SDK during
-this feature's research phase (``SUModelCreate`` + a bare
-``SUModelSaveToFileWithVersion`` call, nothing else) - disclosed here
-plainly rather than hidden. Its content is SketchUp's own built-in
-empty-document boilerplate (default style, default "Layer0", references to
-system fonts like Arial/Tahoma) - the same bytes any brand-new SketchUp
-document contains regardless of who created it, not anyone's creative work
-or user/client data. The actual value in this module - the entity
-byte-encoding, the object-graph protocol, the specific flag bytes real
-SketchUp silently requires that :mod:`openskp.legacy`'s own reader
-documents as "unused," the tail-reference renumbering - is 100%
-independently reverse-engineered, written from scratch, and is what makes
-this a genuine writer rather than a wrapper around the SDK. No SDK call
-happens at import time, write time, or any other runtime path.
+**Empty-document construction.** :func:`openskp._blank_document.build_blank_v17`
+synthesizes the entire classic v17 empty document field by field in Python
+(file header, ``CVersionMap`` schema table, ``CSketchUpModel`` options and
+properties, ``CCamera``, ``CRenderingOptions``, ``CMaterialManager``,
+``CLayerManager`` with ``Layer0``, empty definition and root entity lists,
+``CShadowInfo``, ``CPageList``, ``CSketchCS`` axes, ``CDimensionStyle``,
+``CTextStyle``, ``CFontManager``, ``CSkpStyleManager``, and
+``CWatermarkManager``) and returns both the serialized bytes and the exact
+named offsets and MFC store-map slots where this module splices new records
+and renumbers downstream object references.
 """
 from __future__ import annotations
 
@@ -105,20 +88,35 @@ import contextlib
 import dataclasses
 import hashlib
 import math
-import re
 import struct
+import sys
 import time
 import uuid
 import zlib
-from importlib import resources
 from typing import Dict, FrozenSet, Iterator, List, NamedTuple, Optional, Sequence, Tuple, Union
 
-from . import legacy
+from ._blank_document import (
+    AttrByte,
+    AttrColor,
+    AttrFloat,
+    AttrShort,
+    BlankDocument,
+    ClassicDefaults,
+    Length,
+    Point3d,
+    Timestamp,
+    Vector3d,
+    build_blank_v17,
+    encode_classic_attr_dicts,
+    pack_camera_body,
+    pack_skfont_body,
+)
 from ._face_groups import face_uv_basis
 
 __all__ = [
     "SkpWriteError", "DocumentOptions", "SkpBuilder", "ComponentDefinitionBuilder", "create",
     "Point3d", "Vector3d", "Length", "Timestamp",
+    "AttrByte", "AttrShort", "AttrFloat", "AttrColor",
 ]
 
 Point3 = Tuple[float, float, float]
@@ -142,44 +140,11 @@ def _is_offset_sequence(value: object) -> bool:
     return hasattr(value, "__getitem__") and getattr(value, "ndim", None) == 1
 
 
-class Point3d(NamedTuple):
-    """An attribute value written as SketchUp's ``Geom::Point3d`` type
-    (tag ``0x11``) - a position in inches. Disambiguates from
-    :class:`Vector3d` and from a plain 3-element array (tag ``0x0B``),
-    which share the same on-the-wire shape (3 floats) but a different
-    type tag - see :meth:`_ArchiveWriter.write_attribute_dict`."""
-    x: float
-    y: float
-    z: float
-
-
-class Vector3d(NamedTuple):
-    """An attribute value written as SketchUp's ``Geom::Vector3d`` type
-    (tag ``0x12``) - a direction, not a position. See :class:`Point3d`."""
-    x: float
-    y: float
-    z: float
-
-
-class Length(float):
-    """An attribute value written as SketchUp's ``Length`` type
-    (tag ``0x0C``, a double in inches) instead of a plain double
-    (``0x06``). Behaves exactly like a ``float`` otherwise."""
-    __slots__ = ()
-
-
-class Timestamp(int):
-    """An attribute value written as a ``time_t``-style unsigned 32-bit
-    integer (tag ``0x09``) instead of a plain 32-bit signed int
-    (``0x04``). Behaves exactly like an ``int`` otherwise; must be in
-    ``[0, 2**32)``."""
-    __slots__ = ()
-
-
 #: The full set of value types :meth:`_ArchiveWriter.write_attribute_dict`
 #: accepts, mirroring every type ``legacy._read_attr_named`` decodes.
 AttributeValue = Union[
     None, bool, int, float, str, Point3d, Vector3d, Length, Timestamp,
+    AttrByte, AttrShort, AttrFloat, AttrColor,
     List["AttributeValue"],
 ]
 
@@ -209,97 +174,78 @@ def _resolve_attribute_dicts(
     return list(attribute_dicts)
 
 
-_SCAFFOLD_FILE = "blank_v17.skp"
-# Guards against silent corruption if the bundled scaffold is ever swapped
-# without updating _TAIL_REF_POSITIONS below - those offsets are specific
-# to this exact file's bytes, not derived generically.
-_SCAFFOLD_SHA256 = "809a1ab73a20a192ab13aaff197afb1c67d0e9352f6a353a9cd8030919f8a6c3"
+_SCAFFOLD_SHA256 = "2952885516eba6a4266678ba84e5b62d0538ca2630a6d1a98c7e218f5eab90a5"
 
-# Offsets (relative to the start of the document "tail" - the undecoded
-# style/font-manager region that follows the root entity list) of internal
-# references that must be renumbered by the same amount as the number of
-# new archive slots inserted before them. Found empirically by diffing two
-# real SDK-authored v17 files differing by exactly one piece of geometry
-# and confirmed to hold up to a 600-new-entity insertion via the real
-# SketchUp SDK as a validation oracle (never used at runtime by this
-# module - see the module docstring). Specific to this exact scaffold
-# file's tail content; do not reuse for a different base file without
-# re-deriving them the same way.
-_TAIL_REF_POSITIONS = (409, 468, 477, 479, 1383, 1385)
 
-# The blank scaffold ships with SketchUp's own arbitrary default camera;
-# every file this writer produces instead always patches it to the
-# standard "Iso" view (eye along the (1, -1, 1) octant looking at the
-# origin, up = Z, parallel/orthographic projection - matching Camera >
-# Standard Views > Iso) so it opens already framed the conventional way,
-# rather than whatever angle a brand-new blank document happens to
-# default to. Found the same way as every other ground-truth constant
-# here: diffing two SDK-authored blank documents that differ only in an
-# explicit SUCameraSetOrientation + SUCameraSetPerspective(False) call
-# before saving - these are the exact bytes real SketchUp itself wrote
-# for that camera, copied verbatim rather than decoded (like
-# _CAMERA_TEMPLATE, this project has not reverse-engineered CCamera's
-# own internal field layout, only confirmed these specific byte ranges
-# are what changes for this camera setting). The prefix offset is
-# absolute (within the always-unshifted scaffold prefix, well before
-# _material_insert_pos); the tail patches are relative to the document
-# "tail" like _TAIL_REF_POSITIONS, since this camera setting also
-# touches two small fields further into that region.
-_ISO_CAMERA_PREFIX_OFFSET = 2993
-_ISO_CAMERA_PREFIX_PATCH = bytes.fromhex(
-    "594000000000000059c000000000000059400000000000000000000000000000"
-    "000000000000000000003f2c0c70bd20dabf3f2c0c70bd20da3f3f2c0c70bd20"
-    "ea3f000000000000f03f0000000000408f40000000000000003e402adf272c80"
-    "3457"
-)
-_ISO_CAMERA_TAIL_PATCHES = (
-    (509, bytes.fromhex("d0a869613c442d4799a4667d1adfa836")),
-    (1390, bytes.fromhex("4e53c84477029246bba95827bba7e2")),
-)
+def _load_blank_document() -> BlankDocument:
+    doc = build_blank_v17()
+    digest = hashlib.sha256(doc.data).hexdigest()
+    if digest != _SCAFFOLD_SHA256:
+        raise SkpWriteError(
+            "built blank document does not match the expected SHA-256 "
+            f"({digest} != {_SCAFFOLD_SHA256})"
+        )
+    return doc
 
-_CLAYER_PATTERN = re.escape(b"\xff\xff") + b".." + re.escape(struct.pack("<H", 6) + b"CLayer")
 
-# Offset (relative to the material-manager insertion point - the position
-# right before the "layer list marker" that a zero-material scaffold starts
-# with) of the active-layer anchor - a back-reference to the model's first
-# layer (Layer0) that lives immediately after the last existing layer
-# record. It moves only when materials shift Layer0's own slot (never when
-# layers are appended after it - confirmed empirically). Found by diffing
-# real SDK-authored files with 0 vs N materials; confirmed to hold from N=1
-# up to N=300. Six other candidate positions found the same way turned out
-# to be _TAIL_REF_POSITIONS in disguise (their tail-relative offsets are
-# exactly 409, 468, 477, 479, 1383, 1385) - those already get shifted
-# correctly since to_bytes() sums every shift into total_tail_shift.
-_ACTIVE_LAYER_ANCHOR_REL = 0  # relative to the layer insertion point, not material_insert_pos
+_BLANK_DOC = _load_blank_document()
 
-# Offset (relative to the material-manager insertion point) of the u32
-# layer-count field that precedes the layer list.
-_LAYER_COUNT_REL = 5
+# Named offsets, lengths, and MFC store-map slots computed directly while
+# building the blank v17 document (see openskp._blank_document.build_blank_v17).
+_PID_COUNTER_POS = _BLANK_DOC.pid_counter_offset
+_RENDERING_OPTIONS_OFFSET = _BLANK_DOC.rendering_options_offset
+_RENDERING_OPTIONS_LEN = _BLANK_DOC.rendering_options_len
+_CCAMERA_SLOT = _BLANK_DOC.ccamera_slot
+_ATTR_CONTAINER_SLOT = _BLANK_DOC.attr_container_slot
+_ATTRIBUTE_NAMED_SLOT = _BLANK_DOC.attribute_named_slot
+
+
+def _average_pil_grey16_rgba(picture: object, count: int) -> Optional[Tuple[int, int, int, int]]:
+    """Average RGBA for 16-bit / integer greyscale Pillow modes via ``value >> 8``.
+
+    Pillow's ``convert("RGBA")`` / ``convert("RGB")`` clips ``I;16`` / ``I;16B`` /
+    ``I`` pixel values above ``255`` to ``255`` instead of shifting down to the
+    high byte like SketchUp's texture loader.
+    """
+    mode = getattr(picture, "mode", None)
+    if mode not in ("I;16", "I;16L", "I;16B", "I;16N", "I"):
+        return None
+    raw = picture.tobytes()  # type: ignore[attr-defined]
+    trns = getattr(picture, "info", {}).get("transparency")
+    has_trns = isinstance(trns, int) and not isinstance(trns, bool)
+    if mode == "I":
+        if len(raw) != count * 4:
+            raise ValueError("unexpected raw buffer length for mode I")
+        samples = struct.unpack(f"={count}i", raw)
+        avg_g = sum(
+            0 if v <= 0 else (255 if v >= 65535 else (v >> 8))
+            for v in samples
+        ) // count
+        if has_trns:
+            opaque = sum(1 for v in samples if v != trns)
+            avg_a = (255 * opaque) // count
+        else:
+            avg_a = 255
+        return (avg_g, avg_g, avg_g, avg_a)
+    if len(raw) != count * 2:
+        raise ValueError(f"unexpected raw buffer length for mode {mode}")
+    big_endian = mode == "I;16B" or (mode == "I;16N" and sys.byteorder == "big")
+    avg_g = sum(raw[0::2] if big_endian else raw[1::2]) // count
+    if has_trns and 0 <= trns <= 65535:
+        b0 = (trns >> 8) & 0xFF if big_endian else trns & 0xFF
+        b1 = trns & 0xFF if big_endian else (trns >> 8) & 0xFF
+        opaque = sum(
+            1 for i in range(0, len(raw), 2) if raw[i] != b0 or raw[i + 1] != b1
+        )
+        avg_a = (255 * opaque) // count
+    else:
+        avg_a = 255
+    return (avg_g, avg_g, avg_g, avg_a)
+
 
 _LAYER_SCHEMA = 3
-
-# Absolute offset of a u16 "next available pid" counter that lives BEFORE the
-# material insertion point (so only its value, not its position, needs
-# correction). Increments by exactly the material COUNT (one pid consumed
-# per material object; unlike the slot-reference fields above, the material
-# class declaration itself doesn't consume a pid). Confirmed up to N=300.
-_PID_COUNTER_POS = 1987
-
 _MATERIAL_SCHEMA = 12
 _DIB_SCHEMA = 3
-
-# Byte pattern found in one SDK-authored textured-material sample's "applied
-# height" field, decoding to ~1.29e-231 as an f64 - not a meaningful height
-# value. Confirmed 2026-08-27 via real SketchUp screenshots that a material
-# written with this exact value renders as a corrupted, vertically-smeared
-# texture, so it was never a genuine "never scaled" default - almost
-# certainly uninitialized memory in the one sample file this was calibrated
-# against, given `write_textured_material`'s applied WIDTH is unconditionally
-# 1.0 (a clearly deliberate value) with no equivalent garbage pattern. No
-# longer used as this project's own default (see write_textured_material,
-# which now defaults to 1.0 instead) - kept only as a documented historical
-# artifact of what real SketchUp can apparently write here.
-_TEXTURE_H_SENTINEL = bytes.fromhex("f0ffffffffffff0f")
 
 _DEFINITION_SCHEMA = 11
 _INSTANCE_SCHEMA = 6
@@ -317,110 +263,61 @@ _THUMBNAIL_SCHEMA = 1
 # CComponentInstance has at schema >= 5.
 _IMAGE_SCHEMA = 6
 
-# CCamera's class is declared inside the scaffold's own style/scene-manager
-# prefix (before any of our splice points), not something this project has
-# ever needed to declare fresh - ground-truth confirmed fixed at slot 7 for
-# this exact bundled scaffold file. A thumbnail's camera sub-object is
-# always written as a short class-ref to this slot.
-_CCAMERA_SLOT = 7
-
-# Same pattern as _CCAMERA_SLOT: CAttributeContainer's class is declared in
-# the scaffold's own prefix, ground-truth confirmed fixed at slot 3.
-_ATTR_CONTAINER_SLOT = 3
-
-# Same pattern again: CAttributeNamed (one named key/value dictionary
-# within an attribute container) is also pre-declared in the scaffold's
-# own prefix, ground-truth confirmed fixed at slot 5 - found by attaching
-# a real attribute dictionary to a face via the SDK's own
-# SUEntityGetAttributeDictionary/SUAttributeDictionarySetValue and
-# reading back where its class-ref pointed.
-_ATTRIBUTE_NAMED_SLOT = 5
-
 # CAttributeNamed's own value-type tags - the full set legacy.py's
 # _read_attr_named already decodes; write_attribute_dict below inverts
 # every one of them.
 _ATTR_TYPE_NULL = 0x00
+_ATTR_TYPE_BYTE = 0x02      # uint8
+_ATTR_TYPE_SHORT = 0x03     # int16
 _ATTR_TYPE_INT32 = 0x04
+_ATTR_TYPE_FLOAT = 0x05     # float32
 _ATTR_TYPE_DOUBLE = 0x06
 _ATTR_TYPE_BOOL = 0x07
-_ATTR_TYPE_TIME = 0x09       # uint32, time_t
+_ATTR_TYPE_COLOR = 0x08     # 4 x u8 RGBA
+_ATTR_TYPE_TIME = 0x09       # 32-bit time_t
 _ATTR_TYPE_STRING = 0x0A
 _ATTR_TYPE_ARRAY = 0x0B      # u32 count + that many (type-tag, value) pairs
 _ATTR_TYPE_LENGTH = 0x0C     # double, inches
 _ATTR_TYPE_POINT3D = 0x11    # 3 x f64
 _ATTR_TYPE_VECTOR3D = 0x12   # 3 x f64
 
-# The 176 bytes (everything after CCamera's 2-byte class-ref tag) real
-# SketchUp writes for a definition's default thumbnail camera - copied
-# verbatim rather than decoded, the same way as _TEXTURE_H_SENTINEL: this
-# project has not reverse-engineered CCamera's internal fields, and a
-# thumbnail's camera framing has no bearing on the geometry it depicts.
-_CAMERA_TEMPLATE = bytes.fromhex(
-    "00000000000000000000000000000000000000000000f03f0000000000000000"
-    "00000000000000000000000000000000004000000000000000000000000000f0"
-    "3f0000000000000000000000000000000000000000000000000100000000003e"
-    "40000000000000f03f0000000000000000000000000000000000000000000000"
-    "0000000000000000000100fffeff00000000000000000000000000000000f03f"
-    "00000000000000000000000000000000"
+# Unit camera body serialized inside each CComponentDefinition's CThumbnail
+# (no preview CDib image is stored alongside it).
+_THUMBNAIL_CAMERA_BODY = pack_camera_body(
+    eye=(0.0, 0.0, 1.0),
+    target=(0.0, 0.0, 0.0),
+    up=(0.0, 1.0, 0.0),
+    clip_near=0.0,
+    clip_far=0.0,
+    perspective=True,
+    fov=35.0,
+    ortho_height=1.0,
 )
 
 # ── scenes (CViewPage) ──────────────────────────────────────────────────
 #
-# Ground truth: a SketchUp-written v17 file with eight scenes (SketchUp's
-# own "Skill Builder: Creating Section Animations with Scenes" model on 3D
-# Warehouse, downloaded in its SketchUp 2017 format - not redistributable,
-# so not committed as a fixture), cross-checked against SketchUp 2015
-# saves, plus files written by this module that SketchUp Free (web) opens
-# with working scenes. SketchUp 2016+ writes CViewPage with schema 13; the
-# version map still says 12, the class declaration is what counts. Every
-# scene in the sample captures everything (flags 0x7F, SketchUp's default
-# for a new scene), and a test file that left the style section out was
-# rejected by SketchUp Free - so this writer always captures everything.
+# SketchUp 2016+ writes CViewPage with schema 13; the version map still says
+# 12, the class declaration is what counts. Every scene captures everything
+# (flags 0x7F, SketchUp's default for a new scene).
 _VIEW_PAGE_SCHEMA = 13
 _PAGE_CAPTURE_ALL = 0x7F  # camera, style, shadows, axes, hidden, layers, sections
-
-# The scene list lives in the document tail right after the model's shadow
-# info (tail-relative offset 112 in this scaffold): 4 bytes, a u32 scene
-# count, the scenes, a back-ref to the selected scene, 6 bytes. The blank
-# scaffold has a count of 0 and a null selection there.
-_PAGE_LIST_TAIL_REL = 112
-_SHADOW_INFO_LEN = 103  # the scaffold's own shadow info ("Boulder (CO)"), copied into each scene
-
-# _TAIL_REF_POSITIONS split by what they point at: the first four are the
-# font manager's (CSkFont class + the Arial and Tahoma objects), the last
-# two the style manager's active style (back-ref) and its "current style"
-# copy (a new object of the CSkpStyle class). A scene list inserted before
-# them shifts the font refs; the style refs are re-pointed instead, see
-# _STYLE_OBJECT_TAIL_REL.
-_FONT_TAIL_REFS = (409, 468, 477, 479)
-_STYLE_TAIL_REFS = (1383, 1385)
-
-# A scene that captures its style embeds a CSkpStyle. SketchUp declares it
-# inline in the first scene and the style manager (later in the tail) then
-# only refers back to it: its style list holds a back-ref, followed by the
-# active-style back-ref and the class-ref of its "current style" copy. The
-# scaffold declares its one style inline in the manager instead, as the
-# span [490, 1383) of the tail - so writing scenes moves that span into the
-# first scene and leaves a back-ref behind, exactly SketchUp's own shape.
-_STYLE_OBJECT_TAIL_REL = 490
-
-# The model's rendering options, which every scene that captures its style
-# carries a copy of (206 bytes, same layout in the scene record). Lives in
-# the scaffold prefix, before _material_insert_pos, so it never moves.
-_RENDERING_OPTIONS_OFFSET = 3166
-_RENDERING_OPTIONS_LEN = 206
 
 
 def _page_camera(eye: Point3, target: Point3, up: Point3, perspective: bool,
                  fov: float, ortho_height: float) -> bytes:
     """The 176 bytes after a scene camera's class-ref: eye, target and up
-    (inches), two constants (1.0, 1000.0), the projection flag (1 =
-    perspective), field of view in degrees and the visible height of the
-    parallel view in inches - then the rest of _CAMERA_TEMPLATE, which is
-    byte-identical to what SketchUp writes there in a real scene."""
-    head = struct.pack("<9d", *eye, *target, *up)
-    head += struct.pack("<2dBdd", 1.0, 1000.0, 1 if perspective else 0, fov, ortho_height)
-    return head + _CAMERA_TEMPLATE[len(head):]
+    (inches), near/far clip planes (1.0, 1000.0), projection flag (1 =
+    perspective), field of view in degrees, and parallel-view height in inches."""
+    return pack_camera_body(
+        eye=eye,
+        target=target,
+        up=up,
+        clip_near=1.0,
+        clip_far=1000.0,
+        perspective=perspective,
+        fov=fov,
+        ortho_height=ortho_height,
+    )
 
 
 def _default_up(eye: Point3, target: Point3) -> Point3:
@@ -731,31 +628,11 @@ def _u32(v: int) -> bytes:
     return struct.pack("<I", v)
 
 
-# ── dimension record templates ───────────────────────────────────────────
-# Byte-exact templates harvested from a real SketchUp 2017 file (28
-# dimensions, capilla quiroz corpus model); see
-# docs/dimension-record-notes.md for the full layout. Geometry comes from
-# the vertex back-refs, so these fixed blocks are safe to reuse verbatim;
-# the 7 doubles in the B82 head are the orientation/placement fields still
-# under calibration against real SketchUp rendering.
-_DIM_FONT_PAYLOAD = bytes.fromhex(
-    "000000"                          # preamble: null attrs + pid mask 0
-    "fffeff065400610068006f006d006100"  # "Tahoma"
-    "0000" "08000000" "00"
-    "ecf57abd5eaf2340"                # height f64
-)
-# Leader-text delimiter block: [u32 1][u8 flag=1][u8 0][u32 ARROW=3 closed][u8 1]
-_TEXT_DELIM = bytes.fromhex("0100000001000300000001")
-_DIM_DRAWBASE = bytes.fromhex("00000001010000000000")
 # Sentinel a CConstructionLine's start/end distance-parameter carries when
 # unbounded in that direction - real SketchUp's own value, ground-truth
 # verified (2026-09) against Sketchup::ConstructionLine#start/#end
 # returning nil for that side.
 _CLINE_INFINITE = 1e30
-_DIM_B37 = bytes.fromhex("0101000000020000000400000000000000"
-                         "0000000000000000000000000000000000000000")
-_DIM_B42 = bytes.fromhex("00000000000000000000020000000400000000000000"
-                         "0000000000000000000000000000000000000000")
 
 
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
@@ -822,44 +699,24 @@ def _backref_bytes(slot: int) -> bytes:
 
 
 def _detect_image_subtype(image_bytes: bytes) -> int:
-    """CDib's format tag for the two image formats this project has
-    confirmed via SDK ground truth (diffing an SDK-authored textured
-    material file for each) - PNG and JPEG, both real SketchUp encodes as
-    the source file's bytes verbatim, distinguished only by this tag."""
+    """CDib's format tag for the image formats real SketchUp embeds as the
+    source file's bytes verbatim inside a classic ``CDib`` object: PNG (4),
+    JPEG (1), and little- or big-endian TIFF (3), confirmed against
+    SDK-authored classic files."""
     if image_bytes[:8] == b"\x89PNG\r\n\x1a\n":
         return 4
     if image_bytes[:3] == b"\xff\xd8\xff":
         return 1
+    if image_bytes[:4] in (b"II*\x00", b"MM\x00*"):
+        return 3
     raise SkpWriteError(
-        "unrecognized image format - only PNG and JPEG textures are supported for now "
+        "unrecognized image format - only PNG, JPEG, and TIFF textures are supported "
         "(detected from the file's own magic bytes, not its extension)"
     )
 
 
 def _load_scaffold() -> bytes:
-    # _scaffold is a plain data subdirectory, not an importable package (no
-    # __init__.py) - anchor on the openskp package itself and navigate in.
-    #
-    # Anchored via __package__ (this module's own containing package, e.g.
-    # "openskp" for a normal pip install) rather than the hardcoded string
-    # "openskp" - the hardcoded form breaks for anyone who vendors this
-    # package under a different dotted path (a Blender/FreeCAD addon
-    # bundling it as its own extension.vendor.openskp submodule, say),
-    # since resources.files() then looks for a top-level "openskp" that
-    # was never registered under that name. Caught by testing a vendored
-    # consumer end-to-end, not by reading this function in isolation -
-    # __package__ resolves correctly either way, with no behavior change
-    # for a normal top-level install.
-    data = (resources.files(__package__) / "_scaffold" / _SCAFFOLD_FILE).read_bytes()
-    digest = hashlib.sha256(data).hexdigest()
-    if digest != _SCAFFOLD_SHA256:
-        raise SkpWriteError(
-            "bundled blank-document scaffold does not match the expected "
-            "content (hash mismatch) - openskp.create's tail-reference "
-            "offsets are specific to the original scaffold file and would "
-            "silently corrupt output against a different one"
-        )
-    return data
+    return _load_blank_document().data
 
 
 class _ArchiveWriter:
@@ -963,20 +820,20 @@ class _ArchiveWriter:
     ) -> None:
         """Like `_preamble(real_attrs=True)`, but the attribute container's
         children list holds real content instead of closing immediately:
-        an optional `CFaceTextureCoords` (``front_matrix``/``back_matrix``
-        - faces with explicit texture positioning only; a face with
-        neither side positioned writes none, even if it has
-        ``attribute_dicts``) followed by zero or more named
-        `CAttributeNamed` dictionaries (``attribute_dicts``, custom
-        key/value metadata - the same mechanism SketchUp's own "dynamic
-        component" attributes use)."""
+        zero or more named `CAttributeNamed` dictionaries (``attribute_dicts``,
+        custom key/value metadata - the same mechanism SketchUp's own
+        "dynamic component" attributes use) followed by an optional
+        `CFaceTextureCoords` (``front_matrix``/``back_matrix`` - faces with
+        explicit texture positioning only; written after any named
+        dictionaries so SketchUp's ``SUEntityGetAttributeDictionaries`` does
+        not return the unnamed texture-coords child in place of a dictionary)."""
         self.buf += struct.pack("<H", 0x8000 | _ATTR_CONTAINER_SLOT)
         self._alloc()
         self.buf += bytes(3)  # the container's own nested preamble: null attrs (2) + mask=0 (1)
-        if front_matrix is not None or back_matrix is not None:
-            self.write_face_texture_coords(front_matrix, back_matrix)
         for dict_name, entries in attribute_dicts:
             self.write_attribute_dict(dict_name, entries)
+        if front_matrix is not None or back_matrix is not None:
+            self.write_face_texture_coords(front_matrix, back_matrix)
         self._null()  # children-list terminator
         if pid is None:
             pid = self._alloc_pid()
@@ -1004,11 +861,23 @@ class _ArchiveWriter:
             if len(value) != 3 or not all(isinstance(c, (int, float)) and not isinstance(c, bool) for c in value):
                 raise SkpWriteError(f"attribute {key!r}: {type(value).__name__} needs exactly 3 numeric components")
             return
+        if isinstance(value, AttrColor):
+            if len(value) != 4 or not all(isinstance(c, int) and not isinstance(c, bool) and 0 <= c <= 255 for c in value):
+                raise SkpWriteError(f"attribute {key!r}: AttrColor needs 4 integer RGBA components in 0..255")
+            return
+        if isinstance(value, AttrByte):
+            if not (0 <= int(value) <= 255):
+                raise SkpWriteError(f"attribute {key!r}: AttrByte value {int(value)} out of 0..255 range")
+            return
+        if isinstance(value, AttrShort):
+            if not (-32768 <= int(value) <= 32767):
+                raise SkpWriteError(f"attribute {key!r}: AttrShort value {int(value)} out of signed 16-bit range")
+            return
         if isinstance(value, Timestamp):
             if not (0 <= int(value) < 2**32):
                 raise SkpWriteError(f"attribute {key!r}: Timestamp value {int(value)} out of unsigned 32-bit range")
             return
-        if isinstance(value, (Length, str, float)):
+        if isinstance(value, (Length, AttrFloat, str, float)):
             return
         if isinstance(value, int):
             if not (-(2**31) <= value < 2**31):
@@ -1021,7 +890,7 @@ class _ArchiveWriter:
         raise SkpWriteError(
             f"attribute {key!r}: unsupported value type {type(value).__name__} "
             "(supported: None, bool, int, float, str, Point3d, Vector3d, Length, "
-            "Timestamp, or a list of these)"
+            "Timestamp, AttrByte, AttrShort, AttrFloat, AttrColor, or a list of these)"
         )
 
     def _write_attr_value(self, value: object) -> None:
@@ -1040,12 +909,24 @@ class _ArchiveWriter:
         elif isinstance(value, Vector3d):
             self.buf.append(_ATTR_TYPE_VECTOR3D)
             self.buf += b"".join(_f64(float(c)) for c in value)
+        elif isinstance(value, AttrColor):
+            self.buf.append(_ATTR_TYPE_COLOR)
+            self.buf += bytes((int(value[0]), int(value[1]), int(value[2]), int(value[3])))
         elif isinstance(value, Length):
             self.buf.append(_ATTR_TYPE_LENGTH)
             self.buf += _f64(float(value))
+        elif isinstance(value, AttrFloat):
+            self.buf.append(_ATTR_TYPE_FLOAT)
+            self.buf += struct.pack("<f", float(value))
+        elif isinstance(value, AttrByte):
+            self.buf.append(_ATTR_TYPE_BYTE)
+            self.buf.append(int(value) & 0xFF)
+        elif isinstance(value, AttrShort):
+            self.buf.append(_ATTR_TYPE_SHORT)
+            self.buf += struct.pack("<h", int(value))
         elif isinstance(value, Timestamp):
             self.buf.append(_ATTR_TYPE_TIME)
-            self.buf += _u32(int(value))
+            self.buf += _u32(int(value) & 0xFFFFFFFF)
         elif isinstance(value, str):
             self.buf.append(_ATTR_TYPE_STRING)
             self._write_str(value)
@@ -1128,6 +1009,7 @@ class _ArchiveWriter:
     def _drawbase(
         self, mat: int = 0, layer: int = 0,
         hidden: bool = False, soft: bool = False, smooth: bool = False,
+        locked: bool = False,
     ) -> None:
         b = bytearray(10)
         struct.pack_into("<H", b, 0, mat)
@@ -1140,6 +1022,7 @@ class _ArchiveWriter:
         b[4] = 1
         b[5] = 1 if soft else 0
         b[6] = 1 if smooth else 0
+        b[7] = 1 if locked else 0
         struct.pack_into("<H", b, 8, layer)
         self.buf += bytes(b)
 
@@ -1224,11 +1107,21 @@ class _ArchiveWriter:
             header = b"\xff\xfe\xff\xff\xff\xff" + struct.pack("<I", n)
         self.buf += header + encoded
 
-    def write_material(self, name: str, rgba: Tuple[int, int, int, int],
-                       opacity: Optional[float] = None) -> int:
+    def write_material(
+        self,
+        name: str,
+        rgba: Tuple[int, int, int, int],
+        opacity: Optional[float] = None,
+        attribute_dicts: Sequence[Tuple[str, Dict[str, object]]] = (),
+    ) -> int:
         """Write one solid-color ``CMaterial`` record and return its slot."""
+        for _dn, entries in attribute_dicts:
+            self._validate_attribute_entries(entries)
         slot = self._new_of_known_class("CMaterial", schema=_MATERIAL_SCHEMA)
-        self._preamble()
+        if attribute_dicts:
+            self._preamble_with_real_attrs(attribute_dicts=attribute_dicts)
+        else:
+            self._preamble()
         self._write_str(name)
         self.buf += struct.pack("<H", 0)  # texflag: solid color, no texture
         self.buf += bytes(rgba)
@@ -1239,11 +1132,42 @@ class _ArchiveWriter:
         self.buf.append(0 if opacity is None else 1)  # use_opacity gates it
         return slot
 
+    @staticmethod
+    def _average_texture_rgba(image_bytes: bytes) -> Tuple[int, int, int, int]:
+        """Unweighted integer-floor RGBA average via Pillow, else opaque white."""
+        try:
+            import io
+
+            from PIL import Image
+        except Exception:
+            return (255, 255, 255, 255)
+        try:
+            with Image.open(io.BytesIO(image_bytes)) as picture:
+                w, h = picture.size
+                count = w * h
+                if count <= 0 or count > 178_956_970:
+                    return (255, 255, 255, 255)
+                grey16 = _average_pil_grey16_rgba(picture, count)
+                if grey16 is not None:
+                    return grey16
+                data = picture.convert("RGBA").tobytes()
+            if len(data) != count * 4:
+                return (255, 255, 255, 255)
+            return (
+                sum(data[0::4]) // count,
+                sum(data[1::4]) // count,
+                sum(data[2::4]) // count,
+                sum(data[3::4]) // count,
+            )
+        except Exception:
+            return (255, 255, 255, 255)
+
     def write_textured_material(
         self, name: str, image_bytes: bytes, texture_path: str, subtype: int,
         applied_width: Optional[float] = None,
         applied_height: Optional[float] = None,
         opacity: Optional[float] = None,
+        attribute_dicts: Sequence[Tuple[str, Dict[str, object]]] = (),
     ) -> int:
         """Write one image-textured ``CMaterial`` record (embedding
         ``image_bytes`` verbatim inside a ``CDib`` sub-object) and return
@@ -1261,15 +1185,15 @@ class _ArchiveWriter:
         project's own
         reverse-engineered read-side formula, divides a face's final UV by
         the material's applied width/height, for a default-projected face
-        exactly as much as a `front_uv`/`back_uv`-positioned one. Until
-        2026-08-28 this defaulted to a corrupted sentinel byte pattern
-        instead (see ``_TEXTURE_H_SENTINEL``'s own comment) - confirmed via
-        real SketchUp screenshots to render as a streaky, vertically-smeared
-        texture regardless of projection mode, so every prior caller that
-        didn't explicitly override it was shipping a broken texture.
+        exactly as much as a `front_uv`/`back_uv`-positioned one.
         """
+        for _dn, entries in attribute_dicts:
+            self._validate_attribute_entries(entries)
         slot = self._new_of_known_class("CMaterial", schema=_MATERIAL_SCHEMA)
-        self._preamble()
+        if attribute_dicts:
+            self._preamble_with_real_attrs(attribute_dicts=attribute_dicts)
+        else:
+            self._preamble()
         self._write_str(name)
         self.buf += struct.pack("<H", 1)  # texflag: textured
         self.buf += bytes(2)  # texture-flag pad (v17+)
@@ -1293,14 +1217,11 @@ class _ArchiveWriter:
         self.buf += _f64(1.0 if applied_width is None else float(applied_width))
         self.buf += _f64(1.0 if applied_height is None else float(applied_height))
         self._write_str(texture_path)
-        # avg color (RGBA + pad + RGBA repeated, per legacy.py's _read_material
-        # comment) - neutral opaque white rather than a real image average,
-        # since this project doesn't depend on an image library to compute one.
-        # Ground truth confirms real SketchUp reads texture pixels directly for
-        # rendering, writes alpha=255 in both color slots, and gates
-        # colorization on the u32 material-type field below (1=textured,
+        avg_r, avg_g, avg_b, avg_a = self._average_texture_rgba(image_bytes)
+        # Image average RGBA, 0x00 separator, then material paint RGBA (alpha 255).
+        # Colorization is gated on the u32 material-type field below (1=textured,
         # 2=colorized texture).
-        self.buf += bytes([255, 255, 255, 255, 0, 255, 255, 255, 255])
+        self.buf += bytes([avg_r, avg_g, avg_b, avg_a, 0, avg_r, avg_g, avg_b, 255])
         self._write_str("")  # second name field - empty in ground truth
         self.buf += struct.pack("<I", 1) + struct.pack("<I", 0)  # blob (colorize-related, ground truth: 1, 0)
         # Opacity, and the u8 that GATES it. The stored f64 is TRANSPARENCY
@@ -1320,6 +1241,7 @@ class _ArchiveWriter:
         with_pids: bool = True,
         hidden: bool = False,
         rgba: Optional[Tuple[int, int, int, int]] = None,
+        attribute_dicts: Sequence[Tuple[str, Dict[str, object]]] = (),
     ) -> int:
         """Write one ``CLayer`` record and return its slot. CLayer is
         always already declared (the scaffold's Layer0 guarantees it), so
@@ -1339,8 +1261,13 @@ class _ArchiveWriter:
         ``None`` keeps the previous default of all-zero bytes here,
         unchanged from before this parameter existed.
         """
+        for _dn, entries in attribute_dicts:
+            self._validate_attribute_entries(entries)
         slot = self._new_of_known_class("CLayer", schema=_LAYER_SCHEMA)
-        self._preamble(pid=None if with_pids else 0)
+        if attribute_dicts:
+            self._preamble_with_real_attrs(attribute_dicts=attribute_dicts, pid=None if with_pids else 0)
+        else:
+            self._preamble(pid=None if with_pids else 0)
         self._write_str(name)
         pid2 = self._alloc_pid() if with_pids else 0
         # byte 0 is the hidden flag, bytes 1-2 are always zero (ground truth)
@@ -1361,7 +1288,7 @@ class _ArchiveWriter:
         self._preamble(pid=0)  # structural container: ground truth carries no pid
         self.buf += struct.pack("<H", 0x8000 | _CCAMERA_SLOT)
         self._alloc()  # a class-ref always allocates a new object slot, even a bookkeeping-only one
-        self.buf += _CAMERA_TEMPLATE
+        self.buf += _THUMBNAIL_CAMERA_BODY
         self._null()  # no thumbnail image
 
     def write_definition_header(
@@ -1590,6 +1517,7 @@ class _ArchiveWriter:
             Tuple[Point3, Tuple[float, float, float], Tuple[float, float, float], float, float, float, int]
         ] = None,
         polyline_num_edges: Optional[int] = None,
+        edge_layer: int = 0,
     ) -> Tuple[List[int], List[int], int]:
         """Write a chain of straight ``CEdge`` records connecting ``points``
         in order, sharing vertices/edges via ``vertex_slots``/
@@ -1616,15 +1544,78 @@ class _ArchiveWriter:
         """
         n = len(points)
         pair_count = n if closed else n - 1
-        point_slots = [vertex_slots.get(p) for p in points]
+        curve_for_seg: List[Optional[Tuple[str, object, int]]] = [None] * pair_count
+        if curve_params is not None or polyline_num_edges is not None:
+            temp_slots: Dict[Point3, int] = {}
+            next_temp = -1
+            sim_edges = set(edge_registry.keys())
+            seg_is_new = [False] * pair_count
+            for i in range(pair_count):
+                p1, p2 = points[i], points[(i + 1) % n]
+                if p1 == p2:
+                    continue
+                s1 = vertex_slots.get(p1)
+                if s1 is None:
+                    if p1 not in temp_slots:
+                        temp_slots[p1] = next_temp
+                        next_temp -= 1
+                    s1 = temp_slots[p1]
+                s2 = vertex_slots.get(p2)
+                if s2 is None:
+                    if p2 not in temp_slots:
+                        temp_slots[p2] = next_temp
+                        next_temp -= 1
+                    s2 = temp_slots[p2]
+                ek = frozenset((s1, s2))
+                if ek not in sim_edges:
+                    seg_is_new[i] = True
+                    sim_edges.add(ek)
+            runs: List[List[int]] = []
+            cur_run: List[int] = []
+            for i in range(pair_count):
+                if seg_is_new[i]:
+                    cur_run.append(i)
+                elif cur_run:
+                    runs.append(cur_run)
+                    cur_run = []
+            if cur_run:
+                runs.append(cur_run)
+            if closed and len(runs) >= 2 and runs[0][0] == 0 and runs[-1][-1] == pair_count - 1:
+                runs = [runs[-1] + runs[0]] + runs[1:-1]
+            for run_id, run in enumerate(runs):
+                run_len = len(run)
+                if run_len < 2:
+                    continue
+                if curve_params is not None:
+                    center, normal, xaxis, start_a, end_a, radius, total_segs = curve_params
+                    if run_len == total_segs:
+                        sub_params = curve_params
+                    else:
+                        s0 = run[0]
+                        sweep = end_a - start_a
+                        a0 = start_a + sweep * (s0 / total_segs)
+                        a1 = start_a + sweep * ((s0 + run_len) / total_segs)
+                        if closed and s0 + run_len > total_segs:
+                            a0 -= 2.0 * math.pi
+                            a1 -= 2.0 * math.pi
+                        sub_params = (center, normal, xaxis, a0, a1, radius, run_len)
+                    for seg_idx in run:
+                        curve_for_seg[seg_idx] = ("arc", sub_params, run_id)
+                else:
+                    for seg_idx in run:
+                        curve_for_seg[seg_idx] = ("poly", run_len, run_id)
+
         edge_slots: List[int] = []
         edge_senses: List[int] = []
         new_entities = 0
-        curve_slot: Optional[int] = None
+        run_curve_slots: Dict[int, int] = {}
 
         for i in range(pair_count):
-            v1_idx, v2_idx = i, (i + 1) % n
-            v1_known, v2_known = point_slots[v1_idx], point_slots[v2_idx]
+            p1, p2 = points[i], points[(i + 1) % n]
+            if p1 == p2:
+                continue
+            v1_known = vertex_slots.get(p1)
+            v2_known = vertex_slots.get(p2)
             key = (
                 frozenset((v1_known, v2_known))
                 if v1_known is not None and v2_known is not None
@@ -1638,27 +1629,31 @@ class _ArchiveWriter:
 
             edge_slot = self._new_of_known_class("CEdge", schema=2)
             self._preamble()
-            self._drawbase(hidden=hidden_edges, soft=soft_edges, smooth=smooth_edges)
-            for idx in (v1_idx, v2_idx):
-                if point_slots[idx] is None:
-                    point_slots[idx] = self._write_vertex(points[idx])
-                    vertex_slots[points[idx]] = point_slots[idx]
+            self._drawbase(layer=edge_layer, hidden=hidden_edges, soft=soft_edges, smooth=smooth_edges)
+            for p in (p1, p2):
+                s = vertex_slots.get(p)
+                if s is None:
+                    vertex_slots[p] = self._write_vertex(p)
                 else:
-                    self._backref(point_slots[idx])
-            if curve_slot is not None:
-                self._backref(curve_slot)
-            elif curve_params is not None:
-                curve_slot = self.write_arc_curve(*curve_params)
-            elif polyline_num_edges is not None:
-                curve_slot = self.write_curve(polyline_num_edges)
-            else:
+                    self._backref(s)
+            spec = curve_for_seg[i]
+            if spec is None:
                 self._null()  # curve = None
+            else:
+                kind, param, rid = spec
+                if rid in run_curve_slots:
+                    self._backref(run_curve_slots[rid])
+                elif kind == "arc":
+                    run_curve_slots[rid] = self.write_arc_curve(*param)  # type: ignore[misc]
+                else:
+                    run_curve_slots[rid] = self.write_curve(param)  # type: ignore[arg-type]
             edge_slots.append(edge_slot)
             edge_senses.append(0)
             new_entities += 1
-            edge_registry[frozenset((point_slots[v1_idx], point_slots[v2_idx]))] = (
+            s1_final, s2_final = vertex_slots[p1], vertex_slots[p2]
+            edge_registry[frozenset((s1_final, s2_final))] = (
                 edge_slot,
-                point_slots[v1_idx],
+                s1_final,
             )
 
         return edge_slots, edge_senses, new_entities
@@ -1696,6 +1691,7 @@ class _ArchiveWriter:
         hidden_edges: bool = False,
         soft_edges: bool = False,
         smooth_edges: bool = False,
+        layer: int = 0,
     ) -> int:
         """Write a freeform polyline curve - a chain of straight ``CEdge``
         records connecting ``points`` in order, all sharing one ``CCurve``
@@ -1716,6 +1712,7 @@ class _ArchiveWriter:
             points, vertex_slots, edge_registry, closed,
             hidden_edges, soft_edges, smooth_edges,
             polyline_num_edges=pair_count,
+            edge_layer=layer,
         )
         return new_entities
 
@@ -2043,28 +2040,16 @@ class DocumentOptions:
     style_items: Dict[int, float] = dataclasses.field(default_factory=dict)
 
 
-_RENDERING_OPTION_FIELDS: Tuple[Tuple[int, int, bool], ...] = (
-    (1000, 3173, False), (1001, 3279, False), (1002, 3197, False), (1004, 3201, True),
-    (1005, 3202, False), (1006, 3206, True),  (1007, 3207, False), (1008, 3211, True),
-    (1009, 3212, False), (1010, 3216, True),  (1011, 3217, False), (1012, 3172, True),
-    (1014, 3181, False), (1015, 3353, True),  (2001, 3166, False), (2002, 3227, False),
-    (2003, 3231, False), (2004, 3170, True),  (2005, 3171, True),  (2006, 3326, False),
-    (2007, 3196, True),  (4000, 3177, False), (4001, 3287, False), (4002, 3299, True),
-    (4003, 3295, False), (4004, 3300, True),  (4005, 3302, False), (4006, 3301, True),
-    (4007, 3291, False), (5000, 3344, True),  (7000, 3185, False), (7001, 3340, False),
-    (7002, 3189, False), (7003, 3306, False), (7004, 3310, False), (7005, 3314, False),
-    (7008, 3283, True),  (7010, 3222, True),  (7011, 3195, True),  (7012, 3286, True),
-    (7014, 3318, False),
-)
-
-
-def _patch_document_prefix(prefix: bytearray, options: DocumentOptions) -> None:
-    struct.pack_into("<I", prefix, 2327, options.length_precision)
-    struct.pack_into("<I", prefix, 2360, 0)  # LengthFormat: decimal
-    struct.pack_into("<I", prefix, 2389, options.length_unit)
-    struct.pack_into("<I", prefix, 2689, options.length_unit)  # AreaUnit
-    struct.pack_into("<I", prefix, 2718, options.length_unit)  # VolumeUnit
-    for item_id, offset, is_bool in _RENDERING_OPTION_FIELDS:
+def _patch_document_prefix(
+    prefix: bytearray, options: DocumentOptions, doc: BlankDocument = _BLANK_DOC,
+) -> None:
+    unit_offs = doc.unit_option_offsets
+    struct.pack_into("<I", prefix, unit_offs["LengthPrecision"], options.length_precision)
+    struct.pack_into("<I", prefix, unit_offs["LengthFormat"], 0)  # LengthFormat: decimal
+    struct.pack_into("<I", prefix, unit_offs["LengthUnit"], options.length_unit)
+    struct.pack_into("<I", prefix, unit_offs["AreaUnit"], options.length_unit)
+    struct.pack_into("<I", prefix, unit_offs["VolumeUnit"], options.length_unit)
+    for item_id, offset, is_bool in doc.rendering_option_fields:
         if item_id not in options.style_items:
             continue
         v = options.style_items[item_id]
@@ -2074,8 +2059,10 @@ def _patch_document_prefix(prefix: bytearray, options: DocumentOptions) -> None:
             struct.pack_into("<I", prefix, offset, int(v) & 0xFFFFFFFF)
 
 
-def _patch_style_items(tail: bytearray, pos: int, options: DocumentOptions) -> None:
-    for _ in range(56):
+def _patch_style_items(
+    tail: bytearray, pos: int, options: DocumentOptions, doc: BlankDocument = _BLANK_DOC,
+) -> None:
+    for _ in range(doc.style_item_count):
         item_id = struct.unpack_from("<I", tail, pos)[0]
         valid = struct.unpack_from("<I", tail, pos + 4)[0] != 0
         pos += 8
@@ -2137,6 +2124,31 @@ def _resolve_construction_line_params(
     return p, (d[0] / dlen, d[1] / dlen, d[2] / dlen), -_CLINE_INFINITE, _CLINE_INFINITE
 
 
+def _validate_dimension_text(text: str) -> str:
+    if not isinstance(text, str):
+        raise SkpWriteError("add_dimension: text must be a str")
+    try:
+        encoded = text.encode("utf-16-le")
+    except UnicodeEncodeError as exc:
+        raise SkpWriteError("add_dimension: text contains an unpaired UTF-16 surrogate") from exc
+    if len(encoded) // 2 >= 0xFFFFFFFF:
+        raise SkpWriteError("string too long to encode")
+    return text
+
+
+def _prepare_section_plane(point: Point3, normal: Point3) -> Tuple[float, float, float, float]:
+    p = _finite_point3(point, "add_section_plane")
+    n = _finite_point3(normal, "add_section_plane")
+    nlen = math.sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2])
+    if not math.isfinite(nlen) or nlen == 0.0:
+        raise SkpWriteError("add_section_plane: normal must be nonzero")
+    a, b, c = n[0] / nlen, n[1] / nlen, n[2] / nlen
+    d = -(a * p[0] + b * p[1] + c * p[2])
+    if not math.isfinite(d):
+        raise SkpWriteError("add_section_plane: section plane offset must be finite")
+    return a, b, c, d
+
+
 class ComponentDefinitionBuilder:
     """Accumulates one component/group definition's geometry. Construct via
     :meth:`SkpBuilder.add_component_definition` or :meth:`SkpBuilder.
@@ -2164,6 +2176,7 @@ class ComponentDefinitionBuilder:
         #: Offset of this definition's group flag in the definition buffer, set when
         #: it closes; `add_group_instance` flags it as a group's definition.
         self._group_flag_pos: Optional[int] = None
+        self._is_group: bool = False
         self._count_patch_pos = count_patch_pos
         self._vertex_slots: Dict[Point3, int] = {}
         self._edge_registry: Dict[FrozenSet[int], Tuple[int, int]] = {}
@@ -2256,6 +2269,8 @@ class ComponentDefinitionBuilder:
         curve_params = (center, normal, xaxis, 0.0, 2.0 * math.pi, radius, num_segments)
         points = _circle_points(center, normal, radius, num_segments, u, w)
         resolved_attribute_dicts = _resolve_attribute_dicts(attributes, attribute_dict_name, attribute_dicts)
+        front_uv = _scale_pins(front_uv, self._skp._applied_sizes.get(material or 0))
+        back_uv = _scale_pins(back_uv, self._skp._applied_sizes.get(back_material or 0))
         self._new_entity_count += writer.write_face(
             points, self._vertex_slots, self._edge_registry,
             material or 0, layer or 0, back_material or 0,
@@ -2304,17 +2319,19 @@ class ComponentDefinitionBuilder:
         hidden_edges: bool = False,
         soft_edges: bool = False,
         smooth_edges: bool = False,
+        layer: Optional[int] = None,
     ) -> None:
         """Add one freeform polyline curve to this definition - same
         signature and behavior as :meth:`SkpBuilder.add_polyline`, except
         vertices/edges are shared only within this definition."""
         self._check_writable("polylines")
+        self._skp._check_layer_handle(layer)
         points = [(float(p[0]), float(p[1]), float(p[2])) for p in points]
         if len(points) < 2:
             raise SkpWriteError("a polyline needs at least 2 points")
         self._new_entity_count += self._skp._definition_writer.write_polyline(
             points, self._vertex_slots, self._edge_registry,
-            closed, hidden_edges, soft_edges, smooth_edges,
+            closed, hidden_edges, soft_edges, smooth_edges, layer or 0,
         )
 
     def add_instance(
@@ -2437,7 +2454,7 @@ class ComponentDefinitionBuilder:
         matrix3x3 = _resolve_matrix3x3(matrix3x3, rotation)
         resolved_attribute_dicts = _resolve_attribute_dicts(attributes, attribute_dict_name, attribute_dicts)
         self._new_entity_count += self._skp._definition_writer.write_group(
-            definition.slot, name or definition.name, translation, matrix3x3, material or 0, layer or 0,
+            definition.slot, name if name is not None else definition.name, translation, matrix3x3, material or 0, layer or 0,
             attribute_dicts=resolved_attribute_dicts, hidden=hidden,
         )
         # the definition behind a group is a group's definition to SketchUp: flag it (it closed
@@ -2455,14 +2472,18 @@ class ComponentDefinitionBuilder:
         offset_vector: Optional[Point3] = None,
         layer: Optional[int] = None,
         hidden: bool = False,
+        text: str = "",
     ) -> None:
         """Add a FREE linear dimension between two explicit points (inches,
         local to this definition) - same signature and behavior as
         :meth:`SkpBuilder.add_dimension`."""
         self._check_writable("dimensions")
         self._skp._check_layer_handle(layer)
+        text = _validate_dimension_text(text)
         prepared = self._skp._prepare_dimension(p1, p2, offset=offset, offset_vector=offset_vector)
-        self._skp._emit_dimension(self._skp._definition_writer, *prepared, layer=layer, hidden=hidden)
+        self._skp._emit_dimension(
+            self._skp._definition_writer, *prepared, layer=layer, hidden=hidden, text=text,
+        )
         self._new_entity_count += 1
 
     def add_text(
@@ -2542,6 +2563,27 @@ class ComponentDefinitionBuilder:
         writer.buf += bytes(1)
         self._new_entity_count += 1
 
+    def add_section_plane(
+        self,
+        point: Point3,
+        normal: Point3,
+        *,
+        layer: Optional[int] = None,
+        hidden: bool = False,
+        locked: bool = False,
+    ) -> None:
+        """Add a section plane inside this component definition."""
+        self._check_writable("section planes")
+        self._skp._check_layer_handle(layer)
+        a, b, c, d = _prepare_section_plane(point, normal)
+        w = self._skp._definition_writer
+        w._new_of_known_class("CSectionPlane", schema=3)
+        w._preamble()
+        w._drawbase(mat=0, layer=layer or 0, hidden=hidden, locked=locked)
+        for v in (a, b, c, d):
+            w.buf += _f64(v)
+        self._new_entity_count += 1
+
     def __enter__(self) -> "ComponentDefinitionBuilder":
         return self
 
@@ -2553,7 +2595,7 @@ class ComponentDefinitionBuilder:
         writer = self._skp._definition_writer
         struct.pack_into("<I", writer.buf, self._count_patch_pos, self._new_entity_count)
         self._group_flag_pos = writer.write_definition_tail(
-            self.name, behavior=self.behavior, is_group=self._group_placement is not None,
+            self.name, behavior=self.behavior, is_group=self._is_group or (self._group_placement is not None),
             guid=self._guid)
         self._closed = True
         self._skp._open_definition = None
@@ -2573,68 +2615,35 @@ class SkpBuilder:
     """Accumulates geometry and writes it into a new legacy-format (v17)
     ``.skp`` file. Construct via :func:`create`, not directly."""
 
-    def __init__(self) -> None:
-        data = _load_scaffold()
-        lm = re.search(_CLAYER_PATTERN, data, re.DOTALL)
-        if lm is None:
-            raise SkpWriteError("scaffold is missing its CLayer class record")
-        start = lm.start() - 9
-        base = legacy._probe_layer_anchor_bases(data, 17, start, 0)[0]
-
-        ar = legacy._Archive(data, 17)
-        ar.readers.update(legacy._READERS)
-        ar.next_slot = base
-        ar.walk_base = base
-        r = ar.r
-        r.pos = start
-        r.u32()
-        r.u8()
-        layer_count_pos = r.pos
-        orig_layer_count = r.u32()
-        for _ in range(orig_layer_count):
-            ar.read_object(r, expect="CLayer")
-        layer_insert_pos = r.pos
-        layer_writer_base = ar.next_slot
-        ar.read_object(r)  # definition-list anchor (active-layer back-ref)
-        def_count_pos = r.pos
-        def_count = r.u32()
-        for _ in range(def_count):
-            ar.read_object(r, expect="CComponentDefinition")
-
-        root_count_pos = r.pos
-        orig_root_count = struct.unpack_from("<I", data, root_count_pos)[0]
-        r.u32()
-        legacy._read_entity_list(ar, r, orig_root_count, "root")
-        tail_pos = r.pos
-
-        self._data = data
-        self._material_insert_pos = start
-        self._base = base
-        self._layer_count_pos = layer_count_pos
-        self._orig_layer_count = orig_layer_count
-        self._layer_insert_pos = layer_insert_pos
-        self._def_count_pos = def_count_pos
-        self._orig_def_count = def_count
-        self._root_count_pos = root_count_pos
-        self._orig_root_count = orig_root_count
-        self._tail_pos = tail_pos
-        # The scaffold-derived starting slot for anything written AFTER the
-        # (always byte-for-byte-copied) layer/definition/root-entity region -
-        # i.e. where geometry's own new slots would start if zero materials
-        # or layers are added. Materials splice in before the layer list and
-        # layers splice in right after the existing ones, so every slot from
-        # here on shifts by however many slots each section ends up
-        # consuming - see add_material/add_layer.
-        self._scaffold_next_slot = ar.next_slot
-        self._scaffold_class_slot = ar.class_slot
-        # Materials always start allocating at `base`, the same slot the
-        # (possibly absent) material section would have occupied.
-        # Persistent IDs run in ONE sequence across every section of the
-        # file, starting at the scaffold's own next-free-ID counter (u64 at
-        # _PID_COUNTER_POS, which is 18 in blank_v17.skp - verified via
-        # SUEntityGetPersistentID on SketchUp's C SDK).
-        self._pid_start = struct.unpack_from("<Q", data, _PID_COUNTER_POS)[0]
-        self._material_writer = _ArchiveWriter(next_slot=base, class_slot={}, next_pid=self._pid_start)
+    def __init__(
+        self,
+        _doc: Optional[BlankDocument] = None,
+        *,
+        _preserve_doc_guid: bool = False,
+    ) -> None:
+        doc = _doc if _doc is not None else _BLANK_DOC
+        self._doc = doc
+        self._data = doc.data
+        self._material_insert_pos = doc.material_insert_pos
+        self._base = doc.material_base_slot
+        self._layer_count_pos = doc.layer_count_pos
+        self._orig_layer_count = doc.orig_layer_count
+        self._layer_insert_pos = doc.layer_insert_pos
+        self._def_count_pos = doc.def_count_pos
+        self._orig_def_count = doc.orig_def_count
+        self._root_count_pos = doc.root_count_pos
+        self._orig_root_count = doc.orig_root_count
+        self._tail_pos = doc.tail_pos
+        # Starting archive slot for anything written after the middle
+        # layer/definition/root-entity region when zero materials or layers
+        # are added. Materials splice in before Layer0 and layers splice in
+        # right after Layer0, shifting downstream slots accordingly.
+        self._scaffold_next_slot = doc.scaffold_next_slot
+        self._scaffold_class_slot = dict(doc.scaffold_class_slot)
+        self._pid_start = doc.next_pid
+        self._material_writer = _ArchiveWriter(
+            next_slot=self._base, class_slot={}, next_pid=self._pid_start,
+        )
         #: Every material registered so far, by name - populated by
         #: `add_material`/`add_texture_material` as a side effect (they
         #: already de-dupe by name through this same dict), not something
@@ -2652,7 +2661,7 @@ class SkpBuilder:
         # starting slot depends on the final material count. Constructed
         # lazily on the first add_layer() call, once material_shift is
         # locked in (add_material enforces that ordering) - see add_layer.
-        self._layer_writer_base = layer_writer_base
+        self._layer_writer_base = doc.layer_writer_base_slot
         self._layer_writer: Optional[_ArchiveWriter] = None
         self._layer_writer_start: Optional[int] = None
         #: Every layer registered so far, by name - same pattern as
@@ -2677,7 +2686,12 @@ class SkpBuilder:
         self._face_count = 0
         self._dim_font_slot: Optional[int] = None
         self._document_options: Optional[DocumentOptions] = None
-        self._model_guid: Optional[bytes] = None
+        has_custom_doc_guid = (
+            _preserve_doc_guid
+            or self._data[doc.model_guid_offset : doc.model_guid_offset + 16]
+            != _BLANK_DOC.data[_BLANK_DOC.model_guid_offset : _BLANK_DOC.model_guid_offset + 16]
+        )
+        self._model_guid: Optional[bytes] = None if has_custom_doc_guid else _archive_uuid("")
 
     def set_document_options(
         self,
@@ -2765,8 +2779,15 @@ class SkpBuilder:
         self._ensure_geometry_writer()
         yield self
 
-    def add_material(self, name: str, rgba: Sequence[int],
-                     opacity: Optional[float] = None) -> int:
+    def add_material(
+        self,
+        name: str,
+        rgba: Sequence[int],
+        opacity: Optional[float] = None,
+        attributes: Optional[Dict[str, object]] = None,
+        attribute_dict_name: str = "attributes",
+        attribute_dicts: Sequence[Tuple[str, Dict[str, object]]] = (),
+    ) -> int:
         """Register a solid-color material and return a handle to pass as
         `add_face`'s ``material`` argument. ``rgba`` is ``(r, g, b)`` or
         ``(r, g, b, a)``, each 0-255; alpha defaults to 255 (opaque).
@@ -2793,7 +2814,10 @@ class SkpBuilder:
             rgba = (*rgba, 255)
         if len(rgba) != 4 or not all(isinstance(c, int) and 0 <= c <= 255 for c in rgba):
             raise SkpWriteError("rgba must be 3 or 4 integers in 0-255")
-        slot = self._material_writer.write_material(name, tuple(rgba), opacity=opacity)
+        resolved_attribute_dicts = _resolve_attribute_dicts(attributes, attribute_dict_name, attribute_dicts)
+        slot = self._material_writer.write_material(
+            name, tuple(rgba), opacity=opacity, attribute_dicts=resolved_attribute_dicts
+        )
         self.materials_by_name[name] = slot
         self._material_count += 1
         return slot
@@ -2804,9 +2828,12 @@ class SkpBuilder:
         applied_height: Optional[float] = None,
         opacity: Optional[float] = None,
         filename: Optional[str] = None,
+        attributes: Optional[Dict[str, object]] = None,
+        attribute_dict_name: str = "attributes",
+        attribute_dicts: Sequence[Tuple[str, Dict[str, object]]] = (),
     ) -> int:
-        """Register an image-textured material from a local PNG or JPEG
-        file and return a handle to pass as `add_face`'s ``material``
+        """Register an image-textured material from a local PNG, JPEG, or
+        TIFF file and return a handle to pass as `add_face`'s ``material``
         argument.
 
         ``applied_width``/``applied_height``, if given, are the applied
@@ -2823,9 +2850,8 @@ class SkpBuilder:
         ``image_path``.
 
         The format is detected from the file's own magic bytes, not its
-        extension - PNG and JPEG are the only two this project has
-        confirmed the on-disk ``CDib`` subtype tag for via SDK ground
-        truth (4 and 1 respectively; see :meth:`_ArchiveWriter.
+        extension - PNG, JPEG, and little-/big-endian TIFF carry on-disk
+        ``CDib`` subtype tags 4, 1, and 3 respectively (see :meth:`_ArchiveWriter.
         write_textured_material`).
 
         Same ordering rules as `add_material` - must be called before any
@@ -2839,6 +2865,7 @@ class SkpBuilder:
             raise SkpWriteError("add_texture_material must be called before any add_component_definition calls")
         if name in self.materials_by_name:
             return self.materials_by_name[name]
+        resolved_attribute_dicts = _resolve_attribute_dicts(attributes, attribute_dict_name, attribute_dicts)
         with open(image_path, "rb") as f:
             image_bytes = f.read()
         subtype = _detect_image_subtype(image_bytes)
@@ -2846,7 +2873,55 @@ class SkpBuilder:
         slot = self._material_writer.write_textured_material(
             name, image_bytes, stored_path, subtype=subtype,
             applied_width=applied_width, applied_height=applied_height,
-            opacity=opacity,
+            opacity=opacity, attribute_dicts=resolved_attribute_dicts,
+        )
+        self.materials_by_name[name] = slot
+        self._applied_sizes[slot] = (
+            1.0 if applied_width is None else float(applied_width),
+            1.0 if applied_height is None else float(applied_height),
+        )
+        self._material_count += 1
+        return slot
+
+    def add_texture_material_bytes(
+        self, name: str, image_bytes: Union[bytes, bytearray, memoryview],
+        applied_width: Optional[float] = None,
+        applied_height: Optional[float] = None,
+        opacity: Optional[float] = None,
+        filename: Optional[str] = None,
+        attributes: Optional[Dict[str, object]] = None,
+        attribute_dict_name: str = "attributes",
+        attribute_dicts: Sequence[Tuple[str, Dict[str, object]]] = (),
+    ) -> int:
+        """Register an image-textured material from PNG, JPEG, or TIFF bytes
+        already in memory and return a handle to pass as `add_face`'s
+        ``material`` argument.
+
+        When ``filename`` is ``None``, the stored ``CTexture`` path defaults
+        to ``name`` plus ``.png``, ``.jpg``, or ``.tif`` according to the
+        detected image subtype.
+        """
+        if self._geometry_writer is not None:
+            raise SkpWriteError("add_texture_material_bytes must be called before any add_face calls")
+        if self._layer_writer is not None:
+            raise SkpWriteError("add_texture_material_bytes must be called before any add_layer calls")
+        if self._definition_writer is not None:
+            raise SkpWriteError("add_texture_material_bytes must be called before any add_component_definition calls")
+        if name in self.materials_by_name:
+            return self.materials_by_name[name]
+        resolved_attribute_dicts = _resolve_attribute_dicts(attributes, attribute_dict_name, attribute_dicts)
+        if not isinstance(image_bytes, (bytes, bytearray, memoryview)):
+            raise SkpWriteError("image_bytes must be bytes-like")
+        raw_bytes = bytes(image_bytes)
+        if not raw_bytes:
+            raise SkpWriteError(f"empty texture image bytes for material: {name}")
+        subtype = _detect_image_subtype(raw_bytes)
+        ext = ".jpg" if subtype == 1 else (".tif" if subtype == 3 else ".png")
+        stored_path = f"{name}{ext}" if filename is None else filename
+        slot = self._material_writer.write_textured_material(
+            name, raw_bytes, stored_path, subtype=subtype,
+            applied_width=applied_width, applied_height=applied_height,
+            opacity=opacity, attribute_dicts=resolved_attribute_dicts,
         )
         self.materials_by_name[name] = slot
         self._applied_sizes[slot] = (
@@ -2861,6 +2936,9 @@ class SkpBuilder:
         name: str,
         color: Optional[Sequence[int]] = None,
         hidden: bool = False,
+        attributes: Optional[Dict[str, object]] = None,
+        attribute_dict_name: str = "attributes",
+        attribute_dicts: Sequence[Tuple[str, Dict[str, object]]] = (),
     ) -> int:
         """Register a layer and return a handle to pass as `add_face`'s
         ``layer`` argument.
@@ -2894,6 +2972,7 @@ class SkpBuilder:
             if len(color) != 4 or not all(isinstance(c, int) and 0 <= c <= 255 for c in color):
                 raise SkpWriteError("color must be 3 or 4 integers in 0-255")
             rgba = tuple(color)
+        resolved_attribute_dicts = _resolve_attribute_dicts(attributes, attribute_dict_name, attribute_dicts)
         if self._layer_writer is None:
             material_shift = self._material_writer.next_slot - self._base
             self._layer_writer_start = self._layer_writer_base + material_shift
@@ -2908,7 +2987,9 @@ class SkpBuilder:
                 next_slot=self._layer_writer_start, class_slot=self._material_shifted_class_slot(),
                 next_pid=self._material_writer.next_pid,
             )
-        slot = self._layer_writer.write_layer(name, hidden=hidden, rgba=rgba)
+        slot = self._layer_writer.write_layer(
+            name, hidden=hidden, rgba=rgba, attribute_dicts=resolved_attribute_dicts
+        )
         self.layers_by_name[name] = slot
         self._layer_count += 1
         return slot
@@ -3000,6 +3081,7 @@ class SkpBuilder:
         always_faces_camera: bool = False,
         shadows_face_sun: bool = False,
         guid: Optional[str] = None,
+        is_group: bool = False,
     ) -> "ComponentDefinitionBuilder":
         """Start a new reusable component definition. Use the returned
         object as a context manager, adding its geometry via `.add_face`
@@ -3035,6 +3117,7 @@ class SkpBuilder:
         db = self._start_definition(name, "add_component_definition", attribute_dicts=resolved_attribute_dicts)
         db.behavior = (1 if always_faces_camera else 0) | (2 if shadows_face_sun else 0)
         db._guid = resolved_guid
+        db._is_group = bool(is_group)
         return db
 
     def add_group(
@@ -3164,6 +3247,45 @@ class SkpBuilder:
             material or 0, layer or 0, resolved_attribute_dicts, hidden,
         )
         self._face_count += 1  # reuses the "at least one root entity" check in to_bytes
+
+    def add_group_instance(
+        self,
+        definition: "ComponentDefinitionBuilder",
+        name: Optional[str] = None,
+        translation: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+        matrix3x3: Optional[Tuple[float, float, float, float, float, float, float, float, float]] = None,
+        rotation: Optional[Tuple[Tuple[float, float, float], float]] = None,
+        material: Optional[int] = None,
+        layer: Optional[int] = None,
+        attributes: Optional[Dict[str, object]] = None,
+        attribute_dict_name: str = "attributes",
+        attribute_dicts: Sequence[Tuple[str, Dict[str, object]]] = (),
+        hidden: bool = False,
+    ) -> None:
+        """Place one root-level ``CGroup`` referencing ``definition`` (already
+        closed) and mark ``definition`` as a group definition."""
+        self._check_material_handle(material, "material")
+        self._check_layer_handle(layer)
+        if definition._skp is not self:
+            raise SkpWriteError(
+                f"component definition {definition.name!r} belongs to a different "
+                "builder (a different create() call) - its slot number is meaningless here"
+            )
+        if not definition._closed:
+            raise SkpWriteError(
+                f"component definition {definition.name!r} is still open - "
+                "exit its `with` block before calling add_group_instance"
+            )
+        matrix3x3 = _resolve_matrix3x3(matrix3x3, rotation)
+        self._ensure_geometry_writer()
+        resolved_attribute_dicts = _resolve_attribute_dicts(attributes, attribute_dict_name, attribute_dicts)
+        if definition._group_flag_pos is not None:
+            struct.pack_into("<I", self._definition_writer.buf, definition._group_flag_pos, 1)
+        self._new_entity_count += self._geometry_writer.write_group(
+            definition.slot, name if name is not None else definition.name, translation, matrix3x3,
+            material or 0, layer or 0, attribute_dicts=resolved_attribute_dicts, hidden=hidden,
+        )
+        self._face_count += 1
 
     def add_image(
         self,
@@ -3448,6 +3570,8 @@ class SkpBuilder:
         curve_params = (center, normal, xaxis, 0.0, 2.0 * math.pi, radius, num_segments)
         points = _circle_points(center, normal, radius, num_segments, u, w)
         resolved_attribute_dicts = _resolve_attribute_dicts(attributes, attribute_dict_name, attribute_dicts)
+        front_uv = _scale_pins(front_uv, self._applied_sizes.get(material or 0))
+        back_uv = _scale_pins(back_uv, self._applied_sizes.get(back_material or 0))
         self._new_entity_count += self._geometry_writer.write_face(
             points, self._vertex_slots, self._edge_registry,
             material or 0, layer or 0, back_material or 0,
@@ -3517,6 +3641,7 @@ class SkpBuilder:
         hidden_edges: bool = False,
         soft_edges: bool = False,
         smooth_edges: bool = False,
+        layer: Optional[int] = None,
     ) -> None:
         """Add one freeform polyline curve - a chain of straight edges
         (``points`` in order, at least 2) grouped into one genuine
@@ -3531,17 +3656,19 @@ class SkpBuilder:
         ``closed``, if true, also connects the last point back to the
         first. ``hidden_edges``/``soft_edges``/``smooth_edges`` apply to
         every edge (all newly declared, since a polyline's own points are
-        essentially never shared with prior geometry).
+        essentially never shared with prior geometry). ``layer``, if given,
+        assigns every newly declared edge of the polyline to that tag.
 
         >>> builder.add_polyline([(0, 0, 0), (10, 10, 0), (20, 0, 0), (30, 10, 0)])
         """
+        self._check_layer_handle(layer)
         points = [(float(p[0]), float(p[1]), float(p[2])) for p in points]
         if len(points) < 2:
             raise SkpWriteError("a polyline needs at least 2 points")
         self._ensure_geometry_writer()
         self._new_entity_count += self._geometry_writer.write_polyline(
             points, self._vertex_slots, self._edge_registry,
-            closed, hidden_edges, soft_edges, smooth_edges,
+            closed, hidden_edges, soft_edges, smooth_edges, layer or 0,
         )
         self._face_count += 1  # reuses the "at least one root entity" check in to_bytes
 
@@ -3619,25 +3746,26 @@ class SkpBuilder:
         from ``first_slot`` (where the scene list sits in the tail) and
         their persistent IDs from ``next_pid``.
 
-        The first scene declares the scaffold's style object inline - its
-        bytes come from ``tail``, which must already carry the ISO camera
-        patch (one of its patches rewrites that style's GUID) - and
-        to_bytes re-points the style manager at it, see
-        _STYLE_OBJECT_TAIL_REL.
+        The first scene declares the document's saved style object inline -
+        its bytes come from ``tail``, and ``to_bytes`` re-points the style
+        manager at it (see ``BlankDocument.style_object_tail_rel``).
         """
+        doc = self._doc
         w = _ArchiveWriter(next_slot=first_slot, class_slot={}, next_pid=next_pid)
         # The scene carries its own copy of the rendering options, so it needs
         # the document options set on the model too.
         data = bytearray(self._data[: self._material_insert_pos])
         if self._document_options is not None:
-            _patch_document_prefix(data, self._document_options)
-        rendering = bytes(data[_RENDERING_OPTIONS_OFFSET:_RENDERING_OPTIONS_OFFSET + _RENDERING_OPTIONS_LEN])
-        shadow = tail[_PAGE_LIST_TAIL_REL - _SHADOW_INFO_LEN:_PAGE_LIST_TAIL_REL]
-        style_object = tail[_STYLE_OBJECT_TAIL_REL:_STYLE_TAIL_REFS[0]]
-        # The same guard _SCAFFOLD_SHA256 gives the other offsets, spelled out
-        # for the three spans copied from: each must look like what it is.
-        if not (rendering.startswith(b"\x02\x00\x00\x00\x00\x01\x00\x01")
-                and shadow.endswith(b"\x50\x00\x00\x00\x14\x00\x00\x00")
+            _patch_document_prefix(data, self._document_options, doc)
+        ro_off = doc.rendering_options_offset
+        ro_len = doc.rendering_options_len
+        rendering = bytes(data[ro_off : ro_off + ro_len])
+        sh_off = doc.shadow_info_tail_rel
+        sh_len = doc.shadow_info_len
+        shadow = tail[sh_off : sh_off + sh_len]
+        style_object = tail[doc.style_object_tail_rel : doc.style_tail_refs[0]]
+        if not (len(rendering) == ro_len
+                and len(shadow) == sh_len
                 and style_object.startswith(b"\xff\xff\x02\x00\x09\x00CSkpStyle")):
             raise SkpWriteError("scaffold layout not as expected for scenes")
         thumbnail = _scene_thumbnail_png()
@@ -3650,7 +3778,7 @@ class SkpBuilder:
             w._write_str(scene.name)
             w._write_str("")  # description
             w.buf += _u32(_PAGE_CAPTURE_ALL)
-            w.buf += struct.pack("<H", 0x8000 | _CCAMERA_SLOT)
+            w.buf += struct.pack("<H", 0x8000 | doc.ccamera_slot)
             w._alloc()  # a class-ref always allocates a new object slot
             w.buf += _page_camera(scene.eye, scene.target, scene.up, scene.perspective,
                                   scene.fov, scene.ortho_height)
@@ -3743,17 +3871,23 @@ class SkpBuilder:
         *,
         layer: Optional[int] = None,
         hidden: bool = False,
+        text: str = "",
     ) -> None:
         w._new_of_known_class("CDimensionLinear", schema=6)
         w._preamble()
         w._drawbase(mat=0, layer=layer or 0, hidden=hidden)
-        w._write_str("")                     # auto-computed measurement text
+        w._write_str(text)                   # empty = auto-computed measurement text
         if self._dim_font_slot is None:
             # one CSkFont per file, serialized INLINE at the first
-            # dimension's font field (exactly as SketchUp writes it) and
-            # re-used by back-ref afterwards (template: Tahoma)
+            # annotation's font field and reused by back-ref afterwards
             self._dim_font_slot = w._new_of_known_class("CSkFont", schema=1)
-            w.buf += _DIM_FONT_PAYLOAD
+            w.buf += pack_skfont_body(
+                self._doc.dim_font_name,
+                self._doc.dim_font_point_size,
+                self._doc.dim_font_flags,
+                self._doc.dim_font_use_world_size,
+                self._doc.dim_font_world_size,
+            )
         else:
             w._backref(self._dim_font_slot)
         # connection 1: [u8 0][u32 0][u32 type=1][u32 4][point A], null ref
@@ -3790,10 +3924,7 @@ class SkpBuilder:
         if len(encoded) // 2 >= 0xFFFFFFFF:
             raise SkpWriteError("string too long to encode")
         p = _finite_point3(point, "add_text")
-        ld = _finite_point3(leader, "add_text")
-        lb = (p[0] + ld[0], p[1] + ld[1], p[2] + ld[2])
-        if not all(math.isfinite(c) for c in lb):
-            raise SkpWriteError("add_text coordinates must be finite")
+        lb = _finite_point3(leader, "add_text")
         if (
             isinstance(leader_type, bool)
             or not isinstance(leader_type, int)
@@ -3849,7 +3980,13 @@ class SkpBuilder:
         w._drawbase(mat=0, layer=layer or 0, hidden=hidden)
         if self._dim_font_slot is None:
             self._dim_font_slot = w._new_of_known_class("CSkFont", schema=1)
-            w.buf += _DIM_FONT_PAYLOAD
+            w.buf += pack_skfont_body(
+                self._doc.dim_font_name,
+                self._doc.dim_font_point_size,
+                self._doc.dim_font_flags,
+                self._doc.dim_font_use_world_size,
+                self._doc.dim_font_world_size,
+            )
         else:
             w._backref(self._dim_font_slot)
         w.buf += _f64(screen[0]) + _f64(screen[1])
@@ -3897,17 +4034,20 @@ class SkpBuilder:
         offset_vector: Optional[Point3] = None,
         layer: Optional[int] = None,
         hidden: bool = False,
+        text: str = "",
     ) -> None:
         """Add a FREE linear dimension between two explicit points (inches,
         world space). ``offset`` is either a signed scalar distance in inches
         or a 3D offset vector (whose component perpendicular to ``p1 -> p2``
         determines the plane and side of the dimension line); ``offset_vector``
-        can also be passed by keyword.
+        can also be passed by keyword. ``text`` overrides the displayed label
+        (empty string keeps SketchUp's auto-computed measurement).
         """
         self._check_layer_handle(layer)
+        text = _validate_dimension_text(text)
         prepared = self._prepare_dimension(p1, p2, offset=offset, offset_vector=offset_vector)
         self._ensure_geometry_writer()
-        self._emit_dimension(self._geometry_writer, *prepared, layer=layer, hidden=hidden)
+        self._emit_dimension(self._geometry_writer, *prepared, layer=layer, hidden=hidden, text=text)
         self._new_entity_count += 1
         self._face_count += 1  # reuses the "at least one root entity" check in to_bytes
 
@@ -4015,7 +4155,15 @@ class SkpBuilder:
         self._new_entity_count += 1
         self._face_count += 1  # reuses the "at least one root entity" check in to_bytes
 
-    def add_section_plane(self, point: Point3, normal: Point3) -> None:
+    def add_section_plane(
+        self,
+        point: Point3,
+        normal: Point3,
+        *,
+        layer: Optional[int] = None,
+        hidden: bool = False,
+        locked: bool = False,
+    ) -> None:
         """Add a section plane (SketchUp's Section Plane tool) through
         ``point`` with the given ``normal`` (need not be unit length),
         matching ``Entities#add_section_plane([point, normal])``.
@@ -4031,18 +4179,13 @@ class SkpBuilder:
         here since this writer only ever produces v17-tagged files, same
         scope as ``add_dimension``/``add_text``/``add_construction_line``.
         """
+        self._check_layer_handle(layer)
+        a, b, c, d = _prepare_section_plane(point, normal)
         self._ensure_geometry_writer()
         w = self._geometry_writer
-        p = (float(point[0]), float(point[1]), float(point[2]))
-        n = (float(normal[0]), float(normal[1]), float(normal[2]))
-        nlen = math.sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2])
-        if nlen == 0.0:
-            raise SkpWriteError("add_section_plane: normal must be nonzero")
-        a, b, c = n[0] / nlen, n[1] / nlen, n[2] / nlen
-        d = -(a * p[0] + b * p[1] + c * p[2])
         w._new_of_known_class("CSectionPlane", schema=3)
         w._preamble()
-        w.buf += _DIM_DRAWBASE
+        w._drawbase(mat=0, layer=layer or 0, hidden=hidden, locked=locked)
         for v in (a, b, c, d):
             w.buf += _f64(v)
         self._new_entity_count += 1
@@ -4059,6 +4202,7 @@ class SkpBuilder:
         if self._face_count == 0:
             raise SkpWriteError("no geometry added - call add_face at least once before saving")
 
+        doc = self._doc
         # Every new-class declaration and every new object allocation each
         # consume one archive slot; next_slot already reflects the running
         # total, so each shift is just the delta since its writer started.
@@ -4077,35 +4221,24 @@ class SkpBuilder:
         if self._scenes:
             patched_tail = bytearray(self._data[self._tail_pos :])
             if self._document_options is not None:
-                _patch_style_items(patched_tail, 4070 - self._tail_pos, self._document_options)
-                _patch_style_items(patched_tail, 4951 - self._tail_pos, self._document_options)
-            for pos, patch in _ISO_CAMERA_TAIL_PATCHES:
-                patched_tail[pos : pos + len(patch)] = patch
+                _patch_style_items(patched_tail, doc.saved_style_items_tail_rel, self._document_options, doc)
+                _patch_style_items(patched_tail, doc.working_style_items_tail_rel, self._document_options, doc)
             scenes = self._write_scenes(self._scaffold_next_slot + total_tail_shift,
                                         self._next_pid(), bytes(patched_tail))
 
         out = bytearray()
 
-        # The 4 bytes right before the material insertion point are a
-        # reserved (always-present) mat_count field - zero/implicit in the
-        # zero-material scaffold, not a gap that needs new bytes inserted.
-        # Real SketchUp overwrites them in place rather than growing the
-        # file by 4 extra bytes here; ground-truth-confirmed by diffing SDK-
-        # authored files (an earlier version of this method double-counted
-        # this field as a fresh insertion, corrupting every offset after it).
-        prefix = bytearray(self._data[: self._material_insert_pos - 4])
+        # Prefix up to material_count_pos: overwrites material_count in place.
+        prefix = bytearray(self._data[: doc.material_count_pos])
         if self._model_guid is not None:
-            prefix[52:68] = self._model_guid
+            guid_off = doc.model_guid_offset
+            prefix[guid_off : guid_off + 16] = self._model_guid
         if self._document_options is not None:
-            _patch_document_prefix(prefix, self._document_options)
+            _patch_document_prefix(prefix, self._document_options, doc)
         # The model's 64-bit next-persistent-ID counter: the next unused pid
-        # after every section has allocated its entities (verified against
-        # SketchUp's C SDK: 18 in blank_v17.skp, 27 after one 9-pid quad face).
+        # after every section has allocated its entities.
         next_pid = scenes.next_pid if scenes else self._next_pid()
-        struct.pack_into("<Q", prefix, _PID_COUNTER_POS, next_pid)
-        prefix[_ISO_CAMERA_PREFIX_OFFSET : _ISO_CAMERA_PREFIX_OFFSET + len(_ISO_CAMERA_PREFIX_PATCH)] = (
-            _ISO_CAMERA_PREFIX_PATCH
-        )
+        struct.pack_into("<Q", prefix, doc.pid_counter_offset, next_pid)
         out += prefix
         out += _u32(self._material_count)
         out += self._material_writer.buf
@@ -4125,7 +4258,7 @@ class SkpBuilder:
         # never moves just because more layers are appended after it).
         middle2a = bytearray(self._data[self._layer_insert_pos : self._def_count_pos])
         if material_shift:
-            _shift_ref(middle2a, _ACTIVE_LAYER_ANCHOR_REL, material_shift)
+            _shift_ref(middle2a, doc.active_layer_ref_pos - doc.layer_insert_pos, material_shift)
         out += middle2a
 
         out += _u32(self._orig_def_count + self._definition_count)
@@ -4133,7 +4266,7 @@ class SkpBuilder:
             out += self._definition_writer.buf
 
         # def_count_pos+4 -> root_count_pos: any already-existing
-        # definitions (none, in the blank scaffold), unmodified.
+        # definitions (none in the blank document), unmodified.
         out += self._data[self._def_count_pos + 4 : self._root_count_pos]
 
         out += _u32(new_root_count)
@@ -4142,54 +4275,42 @@ class SkpBuilder:
 
         tail = bytearray(self._data[self._tail_pos :])
         if self._document_options is not None:
-            _patch_style_items(tail, 4070 - self._tail_pos, self._document_options)
-            _patch_style_items(tail, 4951 - self._tail_pos, self._document_options)
-        # _TAIL_REF_POSITIONS and _ISO_CAMERA_TAIL_PATCHES's positions both
-        # index into this same tail buffer. A ref-shift that widens to the
-        # 6-byte escape form (see _shift_ref) grows the buffer at that
-        # point, pushing every later position forward - so every action is
-        # applied in ascending original-offset order, tracking that growth,
-        # rather than at its original hardcoded offset.
-        iso_patches = dict(_ISO_CAMERA_TAIL_PATCHES)
-        actions = sorted(
-            [(pos, "ref") for pos in _TAIL_REF_POSITIONS]
-            + [(pos, "patch") for pos in iso_patches],
-            key=lambda a: a[0],
-        )
-        # With scenes, the font refs also move past the scene list, and the
-        # style manager's two refs are re-pointed at the style object the
-        # first scene now declares (scaffold values: style 15, class 14).
-        shifts = dict.fromkeys(_TAIL_REF_POSITIONS, total_tail_shift)
+            _patch_style_items(tail, doc.saved_style_items_tail_rel, self._document_options, doc)
+            _patch_style_items(tail, doc.working_style_items_tail_rel, self._document_options, doc)
+        # A ref-shift that widens to the 6-byte escape form (see _shift_ref)
+        # grows the tail buffer at that point, pushing every later position
+        # forward - so every reference is shifted in ascending original-offset
+        # order, tracking that growth.
+        tail_refs = sorted(doc.tail_ref_positions)
+        shifts = dict.fromkeys(tail_refs, total_tail_shift)
         if scenes:
-            for pos in _FONT_TAIL_REFS:
+            for pos in doc.font_tail_refs:
                 shifts[pos] += scenes.slots_used
-            scaffold_style = struct.unpack_from("<H", self._data, self._tail_pos + _STYLE_TAIL_REFS[0])[0]
-            scaffold_class = struct.unpack_from("<H", self._data, self._tail_pos + _STYLE_TAIL_REFS[1])[0] & 0x7FFF
-            shifts[_STYLE_TAIL_REFS[0]] = scenes.style_slot - scaffold_style
-            shifts[_STYLE_TAIL_REFS[1]] = scenes.style_class_slot - scaffold_class
+            scaffold_style = struct.unpack_from("<H", self._data, self._tail_pos + doc.style_tail_refs[0])[0]
+            scaffold_class = (
+                struct.unpack_from("<H", self._data, self._tail_pos + doc.style_tail_refs[1])[0] & 0x7FFF
+            )
+            shifts[doc.style_tail_refs[0]] = scenes.style_slot - scaffold_style
+            shifts[doc.style_tail_refs[1]] = scenes.style_class_slot - scaffold_class
         growth = 0
         style_start = style_end = 0
-        for pos, kind in actions:
+        for pos in tail_refs:
             here = pos + growth
-            if pos == _STYLE_TAIL_REFS[0]:
+            if pos == doc.style_tail_refs[0]:
                 style_end = here
-            if kind == "ref":
-                growth += _shift_ref(tail, here, shifts[pos])
-            else:
-                patch = iso_patches[pos]
-                tail[here : here + len(patch)] = patch
-            if pos < _STYLE_OBJECT_TAIL_REL:
-                style_start = _STYLE_OBJECT_TAIL_REL + growth
+            growth += _shift_ref(tail, here, shifts[pos])
+            if pos < doc.style_object_tail_rel:
+                style_start = doc.style_object_tail_rel + growth
         if scenes:
             # Later offsets first, so the earlier ones stay valid: the style
             # manager's list keeps only a back-ref to the moved style object,
             # then the scene list goes in, with its count and the selected
             # scene (the first) replacing the scaffold's 0 and null ref.
-            if not (_PAGE_LIST_TAIL_REL < style_start < style_end
+            if not (doc.page_list_tail_rel < style_start < style_end
                     and tail[style_start : style_start + 2] == b"\xff\xff"):
                 raise SkpWriteError("scaffold style object not where expected")
             tail[style_start:style_end] = _backref_bytes(scenes.style_slot)
-            count_pos = _PAGE_LIST_TAIL_REL + 4
+            count_pos = doc.page_list_tail_rel + 4
             if tail[count_pos : count_pos + 6] != bytes(6):
                 raise SkpWriteError("scaffold scene list is not empty where expected")
             struct.pack_into("<I", tail, count_pos, len(self._scenes))
@@ -4203,7 +4324,12 @@ class SkpBuilder:
             f.write(self.to_bytes())
 
 
-def create() -> SkpBuilder:
+def create(
+    *,
+    attributes: Optional[Dict[str, object]] = None,
+    attribute_dict_name: str = "attributes",
+    attribute_dicts: Sequence[Tuple[str, Dict[str, object]]] = (),
+) -> SkpBuilder:
     """Start building a new legacy-format (v17) ``.skp`` file from scratch.
 
     >>> builder = create()
@@ -4215,4 +4341,11 @@ def create() -> SkpBuilder:
     See the :mod:`openskp.create` module docstring for the current scope
     and limitations (no inline-declared nested groups; inches only).
     """
+    resolved = _resolve_attribute_dicts(attributes, attribute_dict_name, attribute_dicts)
+    if resolved:
+        validator = _ArchiveWriter(next_slot=1, class_slot={})
+        for _dn, entries in resolved:
+            validator._validate_attribute_entries(entries)
+        defaults = ClassicDefaults(model_attribute_dicts=encode_classic_attr_dicts(resolved))
+        return SkpBuilder(_doc=build_blank_v17(defaults))
     return SkpBuilder()

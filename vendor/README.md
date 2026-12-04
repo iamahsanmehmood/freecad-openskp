@@ -2,9 +2,10 @@
 
 `vendor/openskp/` is a vendored copy of [openskp](https://github.com/iamahsanmehmood/openskp)
 (PyPI: [`openskp`](https://pypi.org/project/openskp/)), pinned to
-the **1.7.0 release** (tag `python-v1.7.0`, commit
-[`506bcbd`](https://github.com/iamahsanmehmood/openskp/commit/506bcbd8a0e3dfcca26898aef040eeb11dc00d29),
-also on [PyPI](https://pypi.org/project/openskp/1.7.0/)). Pins before 1.4.0
+the **1.8.0 release** (tag `python-v1.8.0`, commit
+[`fe47a09`](https://github.com/iamahsanmehmood/openskp/commit/fe47a09662e7847621a5752e514fe03f1b692d8a),
+also on [PyPI](https://pypi.org/project/openskp/1.8.0/)). The copy is identical
+to the files in the PyPI wheel. Pins before 1.4.0
 were commits on `main` because 1.3.0 predated fixes this add-on needs (see
 "Why this release" below).
 
@@ -38,8 +39,37 @@ local patch is gone.
 
 ## Why this release
 
-Moved on 2026-11-25 from 1.6.0 (`5021ffc`). What the new copy changes for this
+Moved on 2026-12-04 from 1.7.0 (`506bcbd`). What the new copy changes for this
 add-on:
+
+- **Text labels sit where SketchUp shows them.** A text's leader is now read as
+  SketchUp stores it, a vector from the anchor point, in `TextEntity.leader`
+  (`label_point` holds the same value). The importer used to place the label at
+  that value as if it were a position, so every leader text landed near the
+  model origin. It now adds the vector to the anchor, and for labels that follow
+  the view it uses the saved camera (`SkpModel.camera`, new in 1.8.0). Texts
+  attached to a face, or to a vertex inside a component, now carry their anchor
+  `point` as well ([openskp#754](https://github.com/iamahsanmehmood/openskp/pull/754), [#285](https://github.com/iamahsanmehmood/openskp/issues/285)).
+- **Export:** `create()` gives every file its own random GUID, so two files the
+  add-on writes no longer collide when SketchUp loads both as components, and new
+  files open with OpenSKP's own start view and plain white style instead of
+  SketchUp's template. The package no longer carries any file made by SketchUp
+  ([openskp#559](https://github.com/iamahsanmehmood/openskp/issues/559)). A textured material's colour is the texture's
+  average when Pillow can decode the image, as SketchUp stores it, instead of
+  white ([#285](https://github.com/iamahsanmehmood/openskp/issues/285)).
+- **More files open:** SketchUp 3 files ([openskp#284](https://github.com/iamahsanmehmood/openskp/issues/284)), scenes
+  of files SketchUp 2018 saved ([#754](https://github.com/iamahsanmehmood/openskp/pull/754)), and the styles of classic
+  files.
+- **Strings keep their spaces:** names of tags, definitions and instances, and
+  attribute keys and values keep leading and trailing spaces and line breaks.
+- Also new, not used by this add-on: the 2021+ writer `create_vff()`, the
+  `openskp` command line, `openskp.dataset`, provenance reports and
+  `openskp.scrub`, COLLADA and KMZ export, and scene changes (hidden geometry
+  left out, recoloured textures tinted). The importer reads the parsed model,
+  not scenes, so those scene changes don't affect it.
+
+The 1.7.0 pin itself moved on 2026-11-25 from 1.6.0 (`5021ffc`). What that copy
+changed for this add-on:
 
 - **2021+ texts and component dimensions, dimension offset vectors, and classic
   leaderless texts:** 2021+ texts and linear dimensions inside components belong

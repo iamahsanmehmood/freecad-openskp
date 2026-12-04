@@ -860,12 +860,14 @@ def main():
         col_fixture = os.path.join(TESTS, "fixtures", "legacy_textured_colorize_2017.skp")
         orig_col = openskp.SkpFile.open(col_fixture).parse()
         cb = openskp.open_existing(col_fixture)[0]
-        pat_head = bytes([255, 255, 255, 255, 0, 255, 255, 255, 255]) + b"\xff\xfe\xff\x00" + struct.pack("<II", 1, 0)
+        # The 9 colour bytes before this tail hold the texture's average colour since
+        # openskp 1.8.0 (white before), so match on the fixed tail and step back 9.
+        pat_tail = b"\xff\xfe\xff\x00" + struct.pack("<II", 1, 0)
         mbuf = bytes(cb._material_writer.buf)
         pos = 0
         patched = bytearray()
         for src_m in orig_col.materials:
-            j = mbuf.index(pat_head, pos)
+            j = mbuf.index(pat_tail, pos + 9) - 9
             patched.extend(mbuf[pos:j])
             cr, cg, cb_v, ca = src_m.color
             use_op = 1 if src_m.transparency < 1.0 - 1e-6 else 0
@@ -875,7 +877,7 @@ def main():
                 + b"\xff\xfe\xff\x00"
                 + struct.pack("<IIdB", 2 if src_m.colorized else 1, int(src_m.colorize_type or 0), stored_op, use_op)
             )
-            pos = j + len(pat_head) + 9
+            pos = j + 9 + len(pat_tail) + 9
         patched.extend(mbuf[pos:])
         cb._material_writer.buf = patched
         for idx, mname in enumerate(("plain", "tint", "shift", "tint_half")):
