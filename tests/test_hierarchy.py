@@ -620,6 +620,80 @@ def check_large_hierarchy_warning():
     )
 
 
+HIDDEN_FIXTURE = os.path.join(FIXTURES_DIR, "hidden_in_sketchup_2021.skp")
+HIDDEN = "(hidden in SketchUp)"
+
+
+def check_hidden_in_sketchup():
+    """Faces, groups and components hidden in SketchUp itself (Edit > Hide, not
+    a tag) import as hidden objects marked ``SketchUpHidden``, in every layout,
+    and nothing is left out. hidden_in_sketchup_2021.skp (written through
+    SketchUp's C API) has a hidden root face, a component with one hidden face
+    placed twice, a hidden component, a hidden group, a hidden placement inside
+    a visible one, and a visible placement inside a hidden one."""
+    import openskp
+
+    hidden_links = {"HiddenCompInst", "HiddenGroup", "HiddenOuterInst", "InnerHiddenInst"}
+    visible_links = {"VisibleOuterInst", "InnerVisibleInst", "MixedCopyA", "MixedCopyB", "PaintedParentInst"}
+    for assemblies in (False, True):
+        doc = App.newDocument()
+        try:
+            importSKP.import_skp(HIDDEN_FIXTURE, doc, merge=False, assemblies=assemblies)
+            stats = importSKP.last_import_stats
+            hidden = [o for o in doc.Objects if getattr(o, "SketchUpHidden", False)]
+            labels = {o.Label for o in hidden}
+            assert all(not o.Visibility for o in hidden), [(o.Label, o.Visibility) for o in hidden]
+            geometry = [o for o in hidden if o.Label.endswith(f"geometry {HIDDEN}")]
+            assert labels - {o.Label for o in geometry} == hidden_links, (assemblies, sorted(labels))
+            assert len(geometry) == 2 and "MixedFacesDef geometry " + HIDDEN in labels, sorted(labels)
+            assert all(len(o.Shape.Faces) == 1 for o in geometry), [(o.Label, len(o.Shape.Faces)) for o in geometry]
+            assert stats["hidden_in_sketchup"] == 6, stats["hidden_in_sketchup"]
+            links = {o.Label: o for o in doc.Objects if o.TypeId == "App::Link"}
+            for name in visible_links:
+                assert links[name].Visibility and not getattr(links[name], "SketchUpHidden", False), name
+            # A link shows its component's hidden face hidden too.
+            mixed_hidden = next(o for o in geometry if o.Label.startswith("MixedFacesDef"))
+            for name in ("MixedCopyA", "MixedCopyB"):
+                assert links[name].isElementVisible(mixed_hidden.Name) == 0, (
+                    name, links[name].isElementVisible(mixed_hidden.Name)
+                )
+
+            # Nothing is dropped: export writes every face and placement back.
+            out = os.path.join(FIXTURES_DIR, "_hidden_roundtrip_tmp.skp")
+            try:
+                importSKP.export(list(doc.Objects), out)
+                rt = openskp.SkpFile.open(out).parse()
+            finally:
+                if os.path.exists(out):
+                    os.remove(out)
+            assert len(rt.root.faces) == 4 and len(rt.root.instances) == 7, (
+                len(rt.root.faces), len(rt.root.instances)
+            )
+            mixed = [d for d in rt.definitions.values() if d.name.startswith("MixedFacesDef")]
+            assert mixed and all(len(d.faces) == 2 for d in mixed), [(d.name, len(d.faces)) for d in mixed]
+        finally:
+            App.closeDocument(doc.Name)
+
+    doc = App.newDocument()
+    try:
+        importSKP.import_skp(HIDDEN_FIXTURE, doc, merge=True)
+        stats = importSKP.last_import_stats
+        objs = {o.Label: o for o in doc.Objects if hasattr(o, "Shape") and not o.Shape.isNull()}
+        assert set(objs) == {"Layer0", "Layer0 " + HIDDEN}, sorted(objs)
+        shown, kept = objs["Layer0"], objs["Layer0 " + HIDDEN]
+        # Shown: 3 root faces, one face of each MixedFacesDef copy, the painted
+        # component's face. Hidden: the other 7.
+        assert len(shown.Shape.Faces) == 6 and len(kept.Shape.Faces) == 7, (
+            len(shown.Shape.Faces), len(kept.Shape.Faces)
+        )
+        assert shown.Visibility and not getattr(shown, "SketchUpHidden", False)
+        assert not kept.Visibility and kept.SketchUpHidden and kept.SketchUpLayer == "Layer0"
+        assert stats["layers"] == 1 and stats["hidden_in_sketchup"] == 1, (stats["layers"], stats["hidden_in_sketchup"])
+    finally:
+        App.closeDocument(doc.Name)
+    print("check_hidden_in_sketchup: OK (hidden faces and placements import hidden in all layouts, none dropped)")
+
+
 def _main():
     synthetic = os.path.join(FIXTURES_DIR, "_hierarchy_tmp.skp")
     write_synthetic(synthetic)
@@ -633,6 +707,7 @@ def _main():
         os.remove(synthetic)
     check_fixture_component_round_trip()
     check_large_hierarchy_warning()
+    check_hidden_in_sketchup()
     checked = 0
     for name in sorted(os.listdir(FIXTURES_DIR)):
         if name.endswith(".skp") and not name.startswith("_"):

@@ -242,6 +242,12 @@ def _without_text_placements(snap):
     return [dict(o, placement=None) if o["is_text"] else o for o in objs], colors
 
 
+# Fixtures the pinned pre-textures importer reads differently for reasons
+# unrelated to textures: it shows content hidden in SketchUp (Edit > Hide),
+# which now imports hidden (test_hierarchy.check_hidden_in_sketchup).
+NOT_LIKE_BASELINE = {"hidden_in_sketchup_2021.skp"}
+
+
 def _load_main_importskp_if_available(tmp_dir: str):
     """Loads pinned pre-textures baseline ``BASELINE_COMMIT:importSKP.py`` as an
     isolated module so ``textures=False`` / default is compared directly against
@@ -333,7 +339,7 @@ def check_off_identical_to_main():
                     snap_exp = _doc_snapshot(doc_exp, importSKP.last_import_stats)
                     assert snap_def == snap_exp, f"{fname} ({layout_label}): textures=None != textures=False"
 
-                    if main_mod is not None:
+                    if main_mod is not None and fname not in NOT_LIKE_BASELINE:
                         doc_main = App.newDocument("MainBaseline")
                         try:
                             main_mod.import_skp(fpath, doc_main, **kw)
@@ -349,7 +355,8 @@ def check_off_identical_to_main():
                     App.closeDocument(doc_exp.Name)
 
         assert main_mod is not None and main_ref == BASELINE_COMMIT, main_ref
-        assert compared_to_main == len(fixtures) * len(layouts) and compared_to_main > 0, (
+        compared_fixtures = [f for f in fixtures if f not in NOT_LIKE_BASELINE]
+        assert compared_to_main == len(compared_fixtures) * len(layouts) and compared_to_main > 0, (
             compared_to_main, len(fixtures), len(layouts)
         )
 
