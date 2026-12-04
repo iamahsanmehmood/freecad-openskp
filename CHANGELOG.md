@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - feat(export): write SketchUp's Hide flag for faces, groups and components imported hidden in SketchUp and still hidden in FreeCAD
+- fix(export): write curved faces of any kind (lofts, sweeps, the sides of a Pad from a spline sketch, filled faces) as triangles, as cylinders, cones, spheres and tori already were; they were left out of the file
 
 ## [0.5.0] - 2026-12-04
 

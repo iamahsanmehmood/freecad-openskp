@@ -248,10 +248,89 @@ def test_component_and_flat_mixed_export():
             os.remove(out_path)
 
 
+def _exported_area_mm2(model):
+    """Total area of the root faces of ``model``, in square millimetres."""
+    total = 0.0
+    for f in model.root.faces.values():
+        ids = []
+        for edge_id, sign in f.loops[0]:
+            edge = model.root.edges[edge_id]
+            ids.append(edge.v1_id if sign >= 0 else edge.v2_id)
+        p = [model.root.vertices[i] for i in ids]
+        cx = cy = cz = 0.0
+        for k in range(1, len(p) - 1):
+            ux, uy, uz = p[k].x - p[0].x, p[k].y - p[0].y, p[k].z - p[0].z
+            vx, vy, vz = p[k + 1].x - p[0].x, p[k + 1].y - p[0].y, p[k + 1].z - p[0].z
+            cx += uy * vz - uz * vy
+            cy += uz * vx - ux * vz
+            cz += ux * vy - uy * vx
+        outer = 0.5 * (cx * cx + cy * cy + cz * cz) ** 0.5
+        total += outer * 25.4 * 25.4
+    return total
+
+
+def test_curved_faces_of_any_kind_export():
+    """Only cylinders, cones, spheres and tori used to be split into triangles;
+    any other curved face (a loft, a sweep, the side of a Pad from a spline
+    sketch) was left out of the file, as was a flat face a hair off its plane.
+    Every one of them must reach the file, with its area."""
+    doc = App.newDocument()
+    out_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_curved_export_test.skp")
+    try:
+        # The side of a Pad from a closed spline sketch: a surface of extrusion.
+        spline = Part.BSplineCurve()
+        spline.interpolate(
+            [App.Vector(0, 0, 0), App.Vector(40, -10, 0), App.Vector(70, 20, 0),
+             App.Vector(40, 50, 0), App.Vector(5, 35, 0)],
+            PeriodicFlag=True,
+        )
+        padded = Part.Face(Part.Wire(spline.toShape())).extrude(App.Vector(0, 0, 30))
+        # A loft between two circles that don't share an axis: B-spline sides.
+        low = Part.Wire(Part.makeCircle(20, App.Vector(200, 0, 0)))
+        high = Part.Wire(Part.makeCircle(10, App.Vector(215, 5, 50)))
+        loft = Part.makeLoft([low, high], True)
+        # A filled face over a quad a hair off flat (0.01 mm on a 100 mm face).
+        warped = Part.makeFilledFace(Part.makePolygon([
+            App.Vector(400, 0, 0), App.Vector(500, 0, 0), App.Vector(500, 100, 0.01),
+            App.Vector(400, 100, 0), App.Vector(400, 0, 0),
+        ]).Edges)
+
+        kinds = sorted({type(f.Surface).__name__ for s in (padded, loft, warped) for f in s.Faces})
+        assert any(k not in ("Plane", "Cylinder", "Cone", "Sphere", "Toroid") for k in kinds), kinds
+
+        objs = []
+        for name, shape in (("Padded", padded), ("Loft", loft), ("Warped", warped)):
+            obj = doc.addObject("Part::Feature", name)
+            obj.Shape = shape
+            objs.append(obj)
+        doc.recompute()
+
+        importSKP.export(objs, out_path)
+        stats = importSKP.last_export_stats
+        assert stats["faces_skipped"] == 0, stats
+        assert stats.get("faces_tessellated", 0) >= 3, stats
+
+        import openskp
+
+        model = openskp.SkpFile.open(out_path).parse()
+        want = sum(o.Shape.Area for o in objs)
+        got = _exported_area_mm2(model)
+        assert abs(got - want) < 0.03 * want, (got, want, kinds)
+        print(
+            f"test_curved_faces_of_any_kind_export: OK ({kinds}, area {got:.0f} of {want:.0f} mm2, "
+            f"{stats['faces_tessellated']} faces split into triangles)"
+        )
+    finally:
+        App.closeDocument(doc.Name)
+        if os.path.exists(out_path):
+            os.remove(out_path)
+
+
 def _main():
     run()
     test_material_export()
     test_component_and_flat_mixed_export()
+    test_curved_faces_of_any_kind_export()
 
 
 # Note: freecadcmd runs a script file as a module named after the file,
