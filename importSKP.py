@@ -6928,49 +6928,64 @@ def _object_local_inverse_matrix(obj):
     return pl.toMatrix().inverse()
 
 
+def _tessellated_face_entries(face, i, transform, local_inv, mirrored, stats):
+    """Appendable ``_extract_shape_faces`` entries for ``face`` as triangles of
+    its own tessellation, each facing the way the face does. ``None`` when
+    FreeCAD can't tessellate it; a degenerate triangle counts as skipped."""
+    try:
+        tol = max(0.05, 0.01 * face.BoundBox.DiagonalLength)
+        verts_mm, tris = face.tessellate(tol)
+    except Exception:
+        return None
+    pts_in = []
+    loc_in = []
+    v_nrms = []
+    for v in verts_mm:
+        lv = local_inv.multVec(v) if local_inv is not None else v
+        loc_in.append((lv.x / INCH_TO_MM, lv.y / INCH_TO_MM, lv.z / INCH_TO_MM))
+        p = transform.multVec(v)
+        pts_in.append((p.x / INCH_TO_MM, p.y / INCH_TO_MM, p.z / INCH_TO_MM))
+        try:
+            u_p, v_p = face.Surface.parameter(v)
+            v_nrms.append(face.normalAt(u_p, v_p))
+        except Exception:
+            v_nrms.append(None)
+    entries = []
+    for a, b, c in tris:
+        va, vb, vc = verts_mm[a], verts_mm[b], verts_mm[c]
+        cr = (vb - va).cross(vc - va)
+        na = v_nrms[a]
+        flip_brep = na is not None and cr.dot(na) < 0.0
+        if flip_brep ^ mirrored:
+            tri_pts = [pts_in[a], pts_in[c], pts_in[b]]
+            tri_loc = [loc_in[a], loc_in[c], loc_in[b]]
+        else:
+            tri_pts = [pts_in[a], pts_in[b], pts_in[c]]
+            tri_loc = [loc_in[a], loc_in[b], loc_in[c]]
+        if _polygon_coplanar_and_valid(tri_pts):
+            entries.append((tri_pts, [], i, tri_loc, -1.0 if mirrored else 1.0))
+        else:
+            stats["faces_skipped"] += 1
+    return entries
+
+
 def _extract_shape_faces(shape, transform, stats, local_inv=None):
-    """Returns ``[(outer_pts, holes, face_idx, local_outer_pts), ...]`` in inches
-    for every valid face of ``shape`` mapped through ``transform`` (mm), stripping
-    ``obj.Placement`` via ``local_inv`` for ``local_outer_pts`` and incrementing
-    ``stats['faces_skipped']`` for degenerate or non-planar faces."""
+    """Returns ``[(outer_pts, holes, face_idx, local_outer_pts, normal_sign), ...]``
+    in inches for every valid face of ``shape`` mapped through ``transform``
+    (mm), stripping ``obj.Placement`` via ``local_inv`` for ``local_outer_pts``.
+    A face the writer can't take as one flat polygon (a curved surface of any
+    kind, such as a loft, a sweep or the side of a Pad from a spline sketch,
+    or a flat face a hair off its plane) is written as triangles of its own
+    tessellation; only what can't be tessellated counts as skipped."""
     mirrored = transform.determinant() < 0
     extracted = []
     for i, face in enumerate(shape.Faces):
         if isinstance(face.Surface, (Part.Cylinder, Part.Cone, Part.Sphere, Part.Toroid)):
-            try:
-                tol = max(0.05, 0.01 * face.BoundBox.DiagonalLength)
-                verts_mm, tris = face.tessellate(tol)
-            except Exception:
+            entries = _tessellated_face_entries(face, i, transform, local_inv, mirrored, stats)
+            if entries is None:
                 stats["faces_skipped"] += 1
-                continue
-            pts_in = []
-            loc_in = []
-            v_nrms = []
-            for v in verts_mm:
-                lv = local_inv.multVec(v) if local_inv is not None else v
-                loc_in.append((lv.x / INCH_TO_MM, lv.y / INCH_TO_MM, lv.z / INCH_TO_MM))
-                p = transform.multVec(v)
-                pts_in.append((p.x / INCH_TO_MM, p.y / INCH_TO_MM, p.z / INCH_TO_MM))
-                try:
-                    u_p, v_p = face.Surface.parameter(v)
-                    v_nrms.append(face.normalAt(u_p, v_p))
-                except Exception:
-                    v_nrms.append(None)
-            for a, b, c in tris:
-                va, vb, vc = verts_mm[a], verts_mm[b], verts_mm[c]
-                cr = (vb - va).cross(vc - va)
-                na = v_nrms[a]
-                flip_brep = na is not None and cr.dot(na) < 0.0
-                if flip_brep ^ mirrored:
-                    tri_pts = [pts_in[a], pts_in[c], pts_in[b]]
-                    tri_loc = [loc_in[a], loc_in[c], loc_in[b]]
-                else:
-                    tri_pts = [pts_in[a], pts_in[b], pts_in[c]]
-                    tri_loc = [loc_in[a], loc_in[b], loc_in[c]]
-                if _polygon_coplanar_and_valid(tri_pts):
-                    extracted.append((tri_pts, [], i, tri_loc, -1.0 if mirrored else 1.0))
-                else:
-                    stats["faces_skipped"] += 1
+            else:
+                extracted.extend(entries)
             continue
         outer = face.OuterWire
         outer_pts, local_outer_pts = _wire_points_inches_with_local(outer, transform, local_inv=local_inv)
@@ -6989,6 +7004,11 @@ def _extract_shape_faces(shape, transform, stats, local_inv=None):
             local_outer_pts = local_outer_pts[::-1]
         if _polygon_coplanar_and_valid(outer_pts, holes):
             extracted.append((outer_pts, holes, i, local_outer_pts, -1.0 if mirrored else 1.0))
+            continue
+        entries = _tessellated_face_entries(face, i, transform, local_inv, mirrored, stats)
+        if entries:
+            stats["faces_tessellated"] = stats.get("faces_tessellated", 0) + 1
+            extracted.extend(entries)
         else:
             stats["faces_skipped"] += 1
     return extracted
