@@ -7062,9 +7062,21 @@ def _unique_definition_name(base_name, used_names):
     return cand
 
 
+def _hidden_in_sketchup(obj):
+    """Whether ``obj`` stands for something hidden in SketchUp itself (Edit >
+    Hide): imported with ``SketchUpHidden`` and still hidden. Shown again in
+    FreeCAD, it exports shown."""
+    return bool(getattr(obj, "SketchUpHidden", False)) and not getattr(obj, "Visibility", True)
+
+
 def _collect_export_plan(exportList, stats):
     """Collects component definitions reached via App::Link in bottom-up
-    topological order alongside top-level instances and loose geometry (#28)."""
+    topological order alongside top-level instances and loose geometry (#28).
+    Every leaf is ``(obj, extracted, layer, hidden)`` and every instance
+    ``(name, definition key, m3, translation, layer, hidden)``, where
+    ``hidden`` is SketchUp's Hide flag: set on what is hidden in SketchUp
+    (``_hidden_in_sketchup``) and on everything inside it, up to the next
+    definition."""
     selected = {o.Name for o in exportList if hasattr(o, "Name")}
     definitions_by_key = {}
     ordered_definitions = []
@@ -7081,10 +7093,12 @@ def _collect_export_plan(exportList, stats):
         own_leaves = []
         child_instances = []
 
-        def def_walk(obj, matrix, def_layer, is_root_target):
+        def def_walk(obj, matrix, def_layer, is_root_target, hidden=False):
             if _is_skipped_export_group(obj):
                 return
             def_layer = getattr(obj, "SketchUpLayer", "") or def_layer
+            if not is_root_target:
+                hidden = hidden or _hidden_in_sketchup(obj)
             if _is_type(obj, "App::Link"):
                 sub_target = obj.LinkedObject
                 if sub_target is None:
@@ -7095,17 +7109,17 @@ def _collect_export_plan(exportList, stats):
                 inst_mat = matrix * _link_local_matrix(obj, sub_target)
                 m3, trans = _matrix_to_skp_instance(inst_mat)
                 child_instances.append(
-                    (_resolve_link_instance_name(obj, sub_target), sub_plan["key"], m3, trans, def_layer)
+                    (_resolve_link_instance_name(obj, sub_target), sub_plan["key"], m3, trans, def_layer, hidden)
                 )
                 return
             if _is_part_or_assembly(obj):
                 inner = matrix if is_root_target else matrix * obj.Placement.toMatrix()
                 for child in _direct_children(obj):
-                    def_walk(child, inner, def_layer, False)
+                    def_walk(child, inner, def_layer, False, hidden)
                 return
             if _is_type(obj, "App::DocumentObjectGroup"):
                 for child in _direct_children(obj):
-                    def_walk(child, matrix, def_layer, False)
+                    def_walk(child, matrix, def_layer, False, hidden)
                 return
             shape = getattr(obj, "Shape", None)
             if shape is None or shape.isNull():
@@ -7113,7 +7127,7 @@ def _collect_export_plan(exportList, stats):
             leaf = matrix * obj.Placement.toMatrix().inverse() if is_root_target else matrix
             extracted = _extract_shape_faces(shape, leaf, stats, local_inv=_object_local_inverse_matrix(obj))
             if extracted:
-                own_leaves.append((obj, extracted, def_layer))
+                own_leaves.append((obj, extracted, def_layer, hidden))
 
         def_walk(target, App.Matrix(), "", True)
         if not own_leaves and not child_instances:
@@ -7130,10 +7144,11 @@ def _collect_export_plan(exportList, stats):
         ordered_definitions.append(plan)
         return plan
 
-    def root_walk(obj, matrix, layer):
+    def root_walk(obj, matrix, layer, hidden=False):
         if _is_skipped_export_group(obj):
             return
         layer = getattr(obj, "SketchUpLayer", "") or layer
+        hidden = hidden or _hidden_in_sketchup(obj)
         if _is_type(obj, "App::Link"):
             target = obj.LinkedObject
             if target is None:
@@ -7143,23 +7158,25 @@ def _collect_export_plan(exportList, stats):
                 return
             inst_mat = matrix * _link_local_matrix(obj, target)
             m3, trans = _matrix_to_skp_instance(inst_mat)
-            root_instances.append((_resolve_link_instance_name(obj, target), def_plan["key"], m3, trans, layer))
+            root_instances.append(
+                (_resolve_link_instance_name(obj, target), def_plan["key"], m3, trans, layer, hidden)
+            )
             return
         if _is_part_or_assembly(obj):
             inner = matrix * obj.Placement.toMatrix()
             for child in _direct_children(obj):
-                root_walk(child, inner, layer)
+                root_walk(child, inner, layer, hidden)
             return
         if _is_type(obj, "App::DocumentObjectGroup"):
             for child in _direct_children(obj):
-                root_walk(child, matrix, layer)
+                root_walk(child, matrix, layer, hidden)
             return
         shape = getattr(obj, "Shape", None)
         if shape is None or shape.isNull():
             return
         extracted = _extract_shape_faces(shape, matrix, stats, local_inv=_object_local_inverse_matrix(obj))
         if extracted:
-            root_leaves.append((obj, extracted, layer))
+            root_leaves.append((obj, extracted, layer, hidden))
 
     for obj in exportList:
         if any(a.Name in selected or _is_skipped_export_group(a) for a in _ancestors(obj)):
@@ -7176,7 +7193,8 @@ def _collect_export_plan(exportList, stats):
             initial_layer = ""
         else:
             initial_layer = getattr(obj, "Label", "")
-        root_walk(obj, base, initial_layer)
+        # Selected inside something hidden in SketchUp: hidden too.
+        root_walk(obj, base, initial_layer, any(_hidden_in_sketchup(a) for a in _ancestors(obj)))
 
     return ordered_definitions, root_leaves, root_instances
 
@@ -7528,7 +7546,7 @@ def _build_three_uv_pins(outer_pts, local_pts, uv_fn, normal_sign=1.0):
     return None
 
 
-def _write_extracted_faces(target_builder, extracted, stats, layer_handle, face_material_specs):
+def _write_extracted_faces(target_builder, extracted, stats, layer_handle, face_material_specs, hidden=False):
     for item in extracted:
         if len(item) == 5:
             outer_pts, holes, face_idx, local_pts, n_sign = item
@@ -7555,8 +7573,10 @@ def _write_extracted_faces(target_builder, extracted, stats, layer_handle, face_
                 back_material=back_mat,
                 front_uv=front_uv,
                 back_uv=back_uv,
+                hidden=hidden,
             )
             stats["faces_written"] += 1
+            stats["hidden_faces_written"] += int(hidden)
         except Exception:
             if front_uv is not None or back_uv is not None:
                 try:
@@ -7566,8 +7586,10 @@ def _write_extracted_faces(target_builder, extracted, stats, layer_handle, face_
                         layer=layer_handle,
                         material=front_mat,
                         back_material=back_mat,
+                        hidden=hidden,
                     )
                     stats["faces_written"] += 1
+                    stats["hidden_faces_written"] += int(hidden)
                     continue
                 except Exception:
                     pass
@@ -7587,6 +7609,10 @@ def export(exportList, filename):
     compounds, sheared copies, or standalone FreeCAD shapes) stay loose
     geometry at the file's root, keeping the flat export as a fallback.
 
+    What was hidden in SketchUp itself (Edit > Hide) and is still hidden
+    (``_hidden_in_sketchup``) is written with SketchUp's Hide flag: faces with
+    ``add_face(hidden=True)``, placements with ``add_instance(hidden=True)``.
+
     Tags come from ``SketchUpLayer`` on imported tag groups and links; for
     plain objects that were never part of an imported hierarchy, each
     object's ``Label`` becomes its SketchUp tag. Textured ``Part::FeaturePython``
@@ -7603,6 +7629,7 @@ def export(exportList, filename):
         "faces_written": 0, "faces_skipped": 0, "objects_skipped": 0,
         "definitions_written": 0, "instances_written": 0,
         "materials_written": 0, "materials_failed": 0, "layers_written": 0,
+        "hidden_faces_written": 0, "hidden_instances_written": 0,
     }
     stats["objects_skipped"] = sum(
         1 for o in exportList if not _can_export(o) and not _is_texture_store(o)
@@ -7614,8 +7641,8 @@ def export(exportList, filename):
     material_handle_by_key = {}
     used_mat_names = set()
     object_material_specs = {}
-    all_leaf_objs = [obj for plan in ordered_definitions for obj, _, _ in plan["leaves"]] + [
-        obj for obj, _, _ in root_leaves
+    all_leaf_objs = [obj for plan in ordered_definitions for obj, _, _, _ in plan["leaves"]] + [
+        obj for obj, _, _, _ in root_leaves
     ]
     for obj in all_leaf_objs:
         if id(obj) not in object_material_specs:
@@ -7625,10 +7652,10 @@ def export(exportList, filename):
 
     layer_names = []
     for plan in ordered_definitions:
-        layer_names.extend(layer for _, _, layer in plan["leaves"])
-        layer_names.extend(layer for _, _, _, _, layer in plan["instances"])
-    layer_names.extend(layer for _, _, layer in root_leaves)
-    layer_names.extend(layer for _, _, _, _, layer in root_instances)
+        layer_names.extend(layer for _, _, layer, _ in plan["leaves"])
+        layer_names.extend(layer for _, _, _, _, layer, _ in plan["instances"])
+    layer_names.extend(layer for _, _, layer, _ in root_leaves)
+    layer_names.extend(layer for _, _, _, _, layer, _ in root_instances)
 
     layer_handle_by_label = {}
     for layer in layer_names:
@@ -7638,37 +7665,41 @@ def export(exportList, filename):
     def_handles = {}
     for plan in ordered_definitions:
         with builder.add_component_definition(plan["name"]) as db:
-            for obj, extracted, layer in plan["leaves"]:
+            for obj, extracted, layer, hidden in plan["leaves"]:
                 _write_extracted_faces(
                     db, extracted, stats, layer_handle_by_label.get(layer),
-                    object_material_specs.get(id(obj)),
+                    object_material_specs.get(id(obj)), hidden=hidden,
                 )
-            for inst_name, child_key, m3, trans, layer in plan["instances"]:
+            for inst_name, child_key, m3, trans, layer, hidden in plan["instances"]:
                 db.add_instance(
                     def_handles[child_key],
                     name=inst_name,
                     translation=trans,
                     matrix3x3=m3,
                     layer=layer_handle_by_label.get(layer),
+                    hidden=hidden,
                 )
                 stats["instances_written"] += 1
+                stats["hidden_instances_written"] += int(hidden)
         def_handles[plan["key"]] = db
         stats["definitions_written"] += 1
 
-    for obj, extracted, layer in root_leaves:
+    for obj, extracted, layer, hidden in root_leaves:
         _write_extracted_faces(
             builder, extracted, stats, layer_handle_by_label.get(layer),
-            object_material_specs.get(id(obj)),
+            object_material_specs.get(id(obj)), hidden=hidden,
         )
-    for inst_name, def_key, m3, trans, layer in root_instances:
+    for inst_name, def_key, m3, trans, layer, hidden in root_instances:
         builder.add_instance(
             def_handles[def_key],
             name=inst_name,
             translation=trans,
             matrix3x3=m3,
             layer=layer_handle_by_label.get(layer),
+            hidden=hidden,
         )
         stats["instances_written"] += 1
+        stats["hidden_instances_written"] += int(hidden)
 
     stats["materials_written"] = sum(1 for v in material_handle_by_key.values() if v is not None)
     stats["layers_written"] = len(layer_handle_by_label)

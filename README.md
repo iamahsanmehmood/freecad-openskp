@@ -54,8 +54,8 @@ rebuilt on its own.
   any tag) imports as a hidden link. Faces hidden that way go into a
   second object next to the definition's geometry, labelled "(hidden in
   SketchUp)" and hidden too. Each of these objects has `SketchUpHidden`
-  set, and nothing is left out: show it again to see it, and export
-  writes it back.
+  set, and nothing is left out: show it again to see it. Export writes it
+  back hidden in SketchUp too, unless you have shown it again in FreeCAD.
 - An unpainted face shows the paint of the instance that places it, as in
   SketchUp. Where one component is placed with different paints, each
   paint gets its own definition, labelled with the material name (for
