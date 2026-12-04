@@ -73,6 +73,9 @@ EXPECTED = {
     # 1 Beam component on Framing, carrying a leader text, a screen text, and two linear dimensions.
     "annotations_2017.skp": (2, 0, 0, 0, 2, 0),
     "annotations_2021.skp": (2, 0, 0, 0, 2, 0),
+    # SketchUp 2018 text labels (openskp 1.8.0 leader vectors): one face in "Inner", placed
+    # through "Outer", one loose edge at the root, and four texts.
+    "text_labels_2018.skp": (1, 0, 0, 1, 1, 0),
     # Textured-material fixtures (#30): existing openskp fixtures (colorize material palette + BMP/GIF/TGA/TIFF
     # 2021 single-quad fixtures) plus SDK-written 2017 & 2021 UV/projection/inheritance/cutout fixtures.
     "legacy_textured_colorize_2017.skp": (0, 0, 0, 0, 0, 0),
