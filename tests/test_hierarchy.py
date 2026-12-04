@@ -654,19 +654,28 @@ def check_hidden_in_sketchup():
             # That links draw a component's hidden face hidden too is checked in the
             # GUI (tests/gui_hierarchy.py), where there is a view to draw it.
 
-            # Nothing is dropped: export writes every face and placement back.
-            out = os.path.join(FIXTURES_DIR, "_hidden_roundtrip_tmp.skp")
-            try:
-                importSKP.export(list(doc.Objects), out)
-                rt = openskp.SkpFile.open(out).parse()
-            finally:
-                if os.path.exists(out):
-                    os.remove(out)
+            # Nothing is dropped: export writes every face and placement back,
+            # with SketchUp's Hide flag where SketchUp had it.
+            rt = _export_and_read(doc)
             assert len(rt.root.faces) == 4 and len(rt.root.instances) == 7, (
                 len(rt.root.faces), len(rt.root.instances)
             )
+            assert sum(f.hidden for f in rt.root.faces.values()) == 1
+            assert {i.name for i in rt.root.instances if i.hidden} == {
+                "HiddenCompInst", "HiddenGroup", "HiddenOuterInst"
+            }, [(i.name, i.hidden) for i in rt.root.instances]
             mixed = [d for d in rt.definitions.values() if d.name.startswith("MixedFacesDef")]
             assert mixed and all(len(d.faces) == 2 for d in mixed), [(d.name, len(d.faces)) for d in mixed]
+            assert all(sorted(f.hidden for f in d.faces.values()) == [False, True] for d in mixed)
+            nested = [i for d in rt.definitions.values() for i in d.instances]
+            assert {i.name for i in nested if i.hidden} == {"InnerHiddenInst"}, [(i.name, i.hidden) for i in nested]
+            stats = importSKP.last_export_stats
+            assert stats["hidden_instances_written"] == 4 and stats["hidden_faces_written"] == 2, stats
+
+            # Shown again in FreeCAD, it exports shown.
+            links["HiddenCompInst"].Visibility = True
+            rt = _export_and_read(doc)
+            assert {i.name for i in rt.root.instances if i.hidden} == {"HiddenGroup", "HiddenOuterInst"}
         finally:
             App.closeDocument(doc.Name)
 
@@ -685,9 +694,29 @@ def check_hidden_in_sketchup():
         assert shown.Visibility and not getattr(shown, "SketchUpHidden", False)
         assert not kept.Visibility and kept.SketchUpHidden and kept.SketchUpLayer == "Layer0"
         assert stats["layers"] == 1 and stats["hidden_in_sketchup"] == 1, (stats["layers"], stats["hidden_in_sketchup"])
+        rt = _export_and_read(doc)
+        assert sorted(f.hidden for f in rt.root.faces.values()).count(True) == 7, (
+            [f.hidden for f in rt.root.faces.values()]
+        )
+        assert len(rt.root.faces) == 13 and not any(l.name != "Layer0" for l in rt.layers if l.name), (
+            len(rt.root.faces), [l.name for l in rt.layers]
+        )
     finally:
         App.closeDocument(doc.Name)
-    print("check_hidden_in_sketchup: OK (hidden faces and placements import hidden in all layouts, none dropped)")
+    print("check_hidden_in_sketchup: OK (hidden faces and placements import hidden in all layouts, none dropped, "
+          "and export writes SketchUp's Hide flag back)")
+
+
+def _export_and_read(doc):
+    import openskp
+
+    out = os.path.join(FIXTURES_DIR, "_hidden_roundtrip_tmp.skp")
+    try:
+        importSKP.export(list(doc.Objects), out)
+        return openskp.SkpFile.open(out).parse()
+    finally:
+        if os.path.exists(out):
+            os.remove(out)
 
 
 def _main():

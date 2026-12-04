@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- feat(export): write SketchUp's Hide flag for faces, groups and components imported hidden in SketchUp and still hidden in FreeCAD
+
 ## [0.5.0] - 2026-12-04
 
 - chore: vendor openskp 1.8.0. Text labels with a leader are placed where SketchUp shows them (the leader is a vector from the anchor; labels that follow the view use the saved camera); exported files each get their own GUID and open with OpenSKP's start view; SketchUp 3 files open (#47)
