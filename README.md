@@ -11,6 +11,11 @@ from-scratch `.skp` reader/writer. No Trimble SDK, no SketchUp
 installation, no compiled extension required — pure Python, vendored directly
 into this addon.
 
+![The same garden studio model in SketchUp 2025 and in FreeCAD 26.3 after importing it with this add-on](docs/images/import.png)
+
+<sub>SketchUp 2025 and FreeCAD 26.3 with add-on 0.6.0, textures on. The model is
+[`docs/samples/garden_studio.skp`](docs/samples/garden_studio.skp), so you can try it yourself.</sub>
+
 ## Featured
 
 This add-on, together with the Blender one, was covered by [Blender 3D Architect](https://www.youtube.com/@blender3darchitect):
@@ -37,6 +42,8 @@ places, not just modeled once.
 **Component hierarchy** (the default below 1,000 definitions): the model tree
 follows SketchUp's own structure, so each part can be inspected, measured or
 rebuilt on its own.
+
+![The FreeCAD model tree with the Deck tag expanded: 40 Deck board links to one Deck board part, selected in the 3D view](docs/images/structure.png)
 
 - Every component definition becomes an `App::Part`, kept in a hidden
   **SketchUp components** group, holding its own faces and loose edges as
@@ -223,6 +230,8 @@ can have both. Found missing on a real structural-framing file (1,077
 runs across 93 of 145 definitions, silently invisible before this) - the
 same gap already found and fixed in the
 [Blender addon](https://github.com/iamahsanmehmood/blender-openskp).
+
+![The garden model in FreeCAD 26.3, and the .skp file exported from it opened in SketchUp 2025 with its components, holes and textures](docs/images/export.png)
 
 **Export** (File -> Export, or File -> Save As with a .skp extension)
 writes selected FreeCAD objects back to a native `.skp` file, preserving
