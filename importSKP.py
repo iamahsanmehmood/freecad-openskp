@@ -585,6 +585,19 @@ def _make_curved_loop_wire(definition, loop, pts, curve_edge_counts):
     return None
 
 
+def _newell_normal(points_mm):
+    """Unnormalised Newell normal of a closed polygon; its direction gives the
+    polygon's winding (counter-clockwise around it)."""
+    normal = App.Vector()
+    count = len(points_mm)
+    for i in range(count):
+        a, b = points_mm[i], points_mm[(i + 1) % count]
+        normal.x += (a[1] - b[1]) * (a[2] + b[2])
+        normal.y += (a[2] - b[2]) * (a[0] + b[0])
+        normal.z += (a[0] - b[0]) * (a[1] + b[1])
+    return normal
+
+
 def _make_face_shape(definition, face, curve_edge_counts=None, stats=None):
     """Builds one face's shape in the definition's own LOCAL space
     (no world transform applied - that happens once per placement,
@@ -595,10 +608,24 @@ def _make_face_shape(definition, face, curve_edge_counts=None, stats=None):
     curved_wires = []
     curved_arc_count = 0
     loops = []
-    for loop in face.loops:
+    outer_normal = None
+    for index, loop in enumerate(face.loops):
         pts = _loop_points(definition, loop)
         if pts is None:
             return None
+        if index == 0:
+            outer_normal = _newell_normal(pts)
+        elif outer_normal is not None and _newell_normal(pts).dot(outer_normal) > 0.0:
+            # A hole has to wind opposite to the outer boundary, or Part.Face builds an
+            # invalid face that draws the hole filled and the face around it missing.
+            # SketchUp writes holes that way, but other writers may not; flip the loop
+            # itself (not just its points) so the arc/circle path below stays consistent.
+            loop = [(edge_id, -sign) for edge_id, sign in reversed(loop)]
+            pts = _loop_points(definition, loop)
+            if pts is None:
+                return None
+            if stats is not None:
+                stats["holes_reoriented"] = stats.get("holes_reoriented", 0) + 1
         wire = _make_wire(pts)
         if wire is None:
             return None

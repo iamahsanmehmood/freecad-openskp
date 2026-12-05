@@ -79,6 +79,9 @@ jobs:
       - name: Run non-planar face regression tests
         run: ${{ steps.locate.outputs.freecadcmd }} tests/test_nonplanar.py
 
+      - name: Faces with holes wound either way
+        run: ${{ steps.locate.outputs.freecadcmd }} tests/test_holes.py
+
       - name: Run component hierarchy tests
         run: ${{ steps.locate.outputs.freecadcmd }} tests/test_hierarchy.py
 
