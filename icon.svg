@@ -1,7 +1,34 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
-  <rect width="128" height="128" fill="#20232a"/>
-  <path fill="#7184a2" d="M64 33.5V41L43.5 55.5l4 3H36V47l4 3.5L64 33.5z"/>
-  <path fill="#ea6e3f" d="M64 33.5V41l18 12.5 7.5-8 3.5 3.5V39H82l3.5 3-4 4L64 33.5z"/>
-  <path fill="#ea6e3f" d="M64 45L48 56.5l1.5 1.5L39 65.5V68h6v20h12V69h14v19h12V68h9v-2.5L64 45z"/>
+  <title>OpenSKP</title>
+  <defs>
+    <radialGradient id="glow" cx="0.5" cy="0.78" r="0.62">
+      <stop offset="0" stop-color="#0A84FF" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#0A84FF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="top" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#C3CAD3"/>
+    </linearGradient>
+    <linearGradient id="left" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#E6EAEF"/>
+      <stop offset="1" stop-color="#8C96A3"/>
+    </linearGradient>
+    <linearGradient id="right" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#00C2FD"/>
+      <stop offset="1" stop-color="#0A6CF0"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="26" fill="#0B0F17"/>
+  <rect width="128" height="128" rx="26" fill="url(#glow)"/>
+  <!-- top face: O -->
+  <path transform="matrix(0.48 -0.28 0.48 0.28 16 35)" fill="url(#top)"
+        d="M4 4H96V96H4Z M29 29V71H71V29Z"/>
+  <!-- left face: S -->
+  <path transform="matrix(0.48 0.28 0 0.56 16 38)" fill="url(#left)"
+        d="M6 4H92V23H6Z M6 4H25V58H6Z M6 40H92V58H6Z M73 40H92V96H73Z M6 77H92V96H6Z"/>
+  <!-- right face: K P -->
+  <path transform="matrix(0.48 -0.28 0 0.56 65 65)" fill="url(#right)"
+        d="M5 4H19V96H5Z M19 44L36 4H51L30 53Z M25 47L51 96H36L19 63Z
+           M56 4H96V58H70V96H56Z M70 18V44H82V18Z"/>
 </svg>

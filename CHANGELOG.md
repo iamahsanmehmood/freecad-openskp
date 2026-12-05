@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- docs: a new add-on icon, the OpenSKP logo drawn as a 1.5 KiB vector SVG (and a matching `icon.png`), and README pictures of import, the component tree and export, made from the sample model `docs/samples/garden_studio.skp`
+
 ## [0.6.0] - 2026-12-04
 
 - feat(export): write SketchUp's Hide flag for faces, groups and components imported hidden in SketchUp and still hidden in FreeCAD (#50)
