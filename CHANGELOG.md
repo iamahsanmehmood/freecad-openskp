@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- fix(import): a hole wound the same way as its face's outer boundary (as some writers other than SketchUp save it) imported as an invalid face, drawn with the hole filled and the face around it missing; such holes are now turned round before the face is built, for straight-sided and circular holes alike
 - docs: a new add-on icon, the OpenSKP logo drawn as a 1.5 KiB vector SVG (and a matching `icon.png`), and README pictures of import, the component tree and export, made from the sample model `docs/samples/garden_studio.skp`
 
 ## [0.6.0] - 2026-12-04
