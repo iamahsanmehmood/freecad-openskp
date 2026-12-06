@@ -39,6 +39,8 @@ def _select_page(dialog, title, QtWidgets, QtCore):
         )
         if hits:
             view.setCurrentIndex(hits[0])
+            # Some FreeCAD versions switch pages on a click, not on the current index.
+            view.clicked.emit(hits[0])
             return True
     return False
 
@@ -85,7 +87,16 @@ def main():
                 assert all(checks.values()), {n: c is not None for n, c in checks.items()}
                 seen["shown"] = (merge.currentIndex(), {n: c.isChecked() for n, c in checks.items()})
                 seen["selected"] = _select_page(dialog, "SketchUp", QtWidgets, QtCore)
-                QtWidgets.QApplication.processEvents()
+                QtCore.QTimer.singleShot(1500, lambda: change_and_accept(dialog, merge, checks))
+            except BaseException:
+                seen["error"] = traceback.format_exc()
+                dialog = QtWidgets.QApplication.activeModalWidget()
+                if dialog is not None:
+                    dialog.reject()
+
+        def change_and_accept(dialog, merge, checks):
+            try:
+                seen["page_visible"] = merge.isVisible()
                 dialog.grab().save(os.path.join(OUT, "preferences_sketchup.png"))
                 merge.setCurrentIndex(0)  # automatic
                 checks["MakeSolids"].setChecked(False)  # back to its default
@@ -127,7 +138,8 @@ def main():
         }
         assert stored == want_stored, stored
         lines.append(f"after OK, stored: {stored} (defaults not stored)")
-        lines.append(f"page selected for the picture: {seen.get('selected')}")
+        assert seen.get("page_visible"), "the SketchUp page did not show when selected in the dialog"
+        lines.append("the page shows when SketchUp is selected under Import-Export (picture saved)")
         for name in names + ["MergeOnImport"]:
             params.RemBool(name)
         _finish("PASS\n" + "\n".join(lines), 0)
