@@ -4634,29 +4634,90 @@ _PARAM_PATH = "User parameter:BaseApp/Preferences/Mod/OpenSKP"
 last_import_stats: dict = {}
 
 
-def _bool_preference(name, default=False):
-    """A Boolean preference of BaseApp/Preferences/Mod/OpenSKP, ``default`` when unset."""
+# The on/off import options a user can set under Edit > Preferences > Import-Export >
+# SketchUp (freecad/openskp_importer/preferences.py) or Tools > Edit parameters:
+# (parameter, label, default, what it does). The importer reads its defaults from here
+# too, so the page always shows the defaults the importer uses. MergeOnImport is not in
+# it: unset, it means "decide by the size of the model" (_resolve_import_layout).
+IMPORT_PREFERENCES = (
+    (
+        "MakeSolids",
+        "Make solids",
+        False,
+        "Sews each component's faces and turns every closed shell into a solid. "
+        "Faces that close no volume stay faces.",
+    ),
+    (
+        "ImportAssemblies",
+        "Assemblies for components that hold other components",
+        False,
+        "A component or group with others inside becomes an Assembly; the parts inside "
+        "stay App::Part. Keeps the components unless the layout is set to merged.",
+    ),
+    (
+        "FitCurvedSurfaces",
+        "Curved surfaces",
+        False,
+        "Replaces faceted cylinders, cones and spheres with true curved faces, and "
+        "circles and arcs with true circle edges. Faces that fit none stay faceted.",
+    ),
+    (
+        "ImportAnnotations",
+        "Texts and dimensions",
+        True,
+        "Imports SketchUp's texts and linear dimensions as Draft texts and dimensions.",
+    ),
+    (
+        "ImportTextures",
+        "Textured materials",
+        False,
+        "Shows the images of SketchUp's textured materials on the imported faces. "
+        "Off: every face gets a plain colour.",
+    ),
+)
+_PREFERENCE_DEFAULTS = {name: default for name, _label, default, _text in IMPORT_PREFERENCES}
+
+
+def _stored_bool_preference(name):
+    """The Boolean ``name`` under BaseApp/Preferences/Mod/OpenSKP as ``True`` or
+    ``False`` when it is stored, or ``None`` when it is not."""
     try:
-        return App.ParamGet(_PARAM_PATH).GetBool(name, bool(default))
+        params = App.ParamGet(_PARAM_PATH)
+        for kind, key, value in params.GetContents() or ():
+            if key == name and kind == "Boolean":
+                return bool(value)
+        if hasattr(params, "GetBools") and name in (params.GetBools() or ()):
+            return bool(params.GetBool(name, False))
+        return None
     except Exception:
-        return bool(default)
+        return None
+
+
+def _bool_preference(name, default=None):
+    """A Boolean preference of BaseApp/Preferences/Mod/OpenSKP; when it is not stored,
+    ``default``, or the default in IMPORT_PREFERENCES."""
+    if default is None:
+        default = _PREFERENCE_DEFAULTS.get(name, False)
+    stored = _stored_bool_preference(name)
+    return bool(default) if stored is None else stored
+
+
+def set_bool_preference(name, value):
+    """Stores the Boolean preference ``name``, or removes it when ``value`` is ``None`` or
+    its default (#57). A default is not stored: a stored value looks like the user's own
+    choice, so a default that changes in a later version would never reach them."""
+    params = App.ParamGet(_PARAM_PATH)
+    if value is None or (name in _PREFERENCE_DEFAULTS and bool(value) == _PREFERENCE_DEFAULTS[name]):
+        params.RemBool(name)
+    else:
+        params.SetBool(name, bool(value))
 
 
 def _merge_on_import_preference():
     """Returns the ``MergeOnImport`` Boolean preference under
     BaseApp/Preferences/Mod/OpenSKP as ``True`` or ``False`` when explicitly
     set by the user, or ``None`` when the key is not set (#38)."""
-    try:
-        params = App.ParamGet(_PARAM_PATH)
-        contents = params.GetContents() or ()
-        for kind, key, value in contents:
-            if key == "MergeOnImport" and kind == "Boolean":
-                return bool(value)
-        if hasattr(params, "GetBools") and "MergeOnImport" in (params.GetBools() or ()):
-            return bool(params.GetBool("MergeOnImport", False))
-        return None
-    except Exception:
-        return None
+    return _stored_bool_preference("MergeOnImport")
 
 
 def _resolve_import_layout(merge_arg, num_definitions, assemblies_requested=False):
@@ -6245,9 +6306,9 @@ def import_skp(
     if curved_surfaces is None:
         curved_surfaces = _bool_preference("FitCurvedSurfaces")
     if annotations is None:
-        annotations = _bool_preference("ImportAnnotations", default=True)
+        annotations = _bool_preference("ImportAnnotations")
     if textures is None:
-        textures = _bool_preference("ImportTextures", default=False)
+        textures = _bool_preference("ImportTextures")
 
     print(f"openskp: parsing {os.path.basename(filepath)} "
           "(can take a while for a large file - this is real work, not a hang)...")
