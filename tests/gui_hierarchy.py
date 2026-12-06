@@ -406,6 +406,70 @@ def main():
             "other-doc selection preserved; Spreadsheet-in-front and hidden-doc imports clean (0 orphans)"
         )
 
+        # Dimensions that run along Draft's working-plane axis (#56). Draft draws a new
+        # dimension with its Normal set to that axis before the add-on sets its own; for a
+        # vertical dimension off by float noise, Draft's drawing code raised "Cannot
+        # normalize null vector" on every redraw (printed in the Python console, never
+        # raised to the import). Record every such failure while the dimensions are made
+        # and redrawn.
+        import DraftVecUtils
+        from openskp.model import Dimension
+
+        plane_failures = []
+        orig_plane_rotation = DraftVecUtils.getPlaneRotation
+
+        def _recording_plane_rotation(*args, **kwargs):
+            try:
+                return orig_plane_rotation(*args, **kwargs)
+            except Exception as exc:
+                plane_failures.append(repr(exc))
+                raise
+
+        DraftVecUtils.getPlaneRotation = _recording_plane_rotation
+        try:
+            vdoc = App.newDocument("dimensions_along_plane_axis")
+            # (label, a, b, offset_vector), inches, world space
+            cases = (
+                ("vertical, float noise in x", (0.0, 0.0, 0.0), (4e-16, 0.0, 24.0), None),
+                ("vertical, float noise in x and y", (10.0, 5.0, 0.0), (10.0 + 3e-16, 5.0 - 3e-16, 24.0), None),
+                ("vertical, float noise, offset", (0.0, 0.0, 0.0), (4e-16, 0.0, 24.0), (6.0, 0.0, 0.0)),
+                ("exactly vertical", (0.0, 0.0, 0.0), (0.0, 0.0, 24.0), None),
+                ("along x, in the working plane", (0.0, 0.0, 0.0), (24.0, 0.0, 0.0), None),
+                ("along x, offset in the working plane", (0.0, 0.0, 0.0), (24.0, 0.0, 0.0), (0.0, 6.0, 0.0)),
+            )
+            st = {"dimensions_built": 0, "texts_built": 0, "texts_skipped_no_position": 0}
+            for label, a, b, off in cases:
+                tagged = importSKP._tag_dimension(
+                    Dimension(text="", hidden=False, a=a, b=b, offset=0.0),
+                    is_vff=False,
+                    extra=None if off is None else {"offset_vector": off},
+                )
+                dobj = importSKP._create_draft_dimension_obj(vdoc, tagged, None, st)
+                assert dobj is not None, (label, st)
+                for got, want in ((dobj.Start, a), (dobj.End, b)):
+                    assert (got - App.Vector(*want) * mm).Length <= 1e-6, (label, tuple(got), want)
+                seg_u = App.Vector(dobj.End - dobj.Start).normalize()
+                assert abs(dobj.Normal.Length - 1.0) <= 1e-9 and abs(dobj.Normal.dot(seg_u)) <= 1e-9, (
+                    label, tuple(dobj.Normal)
+                )
+                if off is not None:
+                    want_line = (App.Vector(*a) + App.Vector(*b)) * (0.5 * mm) + App.Vector(*off) * mm
+                    assert (dobj.Dimline - want_line).Length <= 1e-6, (label, tuple(dobj.Dimline))
+                Gui.updateGui()
+            vdoc.recompute()
+            for dobj in vdoc.Objects:
+                dobj.touch()
+            vdoc.recompute()
+            Gui.updateGui()
+        finally:
+            DraftVecUtils.getPlaneRotation = orig_plane_rotation
+        assert st["dimensions_built"] == len(cases), st
+        assert not plane_failures, f"Draft failed to draw {len(plane_failures)} time(s): {plane_failures[:3]}"
+        lines.append(
+            f"dimensions along the working plane's axis: {len(cases)} made and redrawn, "
+            "no Draft drawing failures (#56)"
+        )
+
         # Close earlier test documents before #30 textured-material checks so MDI focus and memory stay clean.
         for prev_dname in list(App.listDocuments()):
             App.closeDocument(prev_dname)

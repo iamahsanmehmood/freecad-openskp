@@ -5228,6 +5228,41 @@ def _create_draft_text_obj(doc, txt, world_m13, stats, force_hidden=False, view_
             pass
 
 
+def _draft_creation_points(p1_mm, length_mm, plane_n):
+    """Where to make a Draft dimension before it is turned to its real end point (#56).
+
+    Draft draws a new dimension at once, with its Normal set to the working plane's axis,
+    before this add-on can set the dimension's own plane. For a dimension that runs along
+    that axis, or very nearly along it (a vertical dimension, with the default plane), Draft's
+    drawing code fails with "Cannot normalize null vector" every time it redraws, and FreeCAD
+    prints each failure in the Python console. So the dimension is made across both the
+    working plane's axis and ``plane_n``, with its line off the measured segment; then its
+    Normal is set to ``plane_n`` and only then its end point and line are moved to where they
+    belong. At every step the segment is across the Normal Draft uses.
+
+    Returns ``(end_mm, dimline_mm)`` for the first step; the dimension starts at ``p1_mm``.
+    """
+    axis = App.Vector(0.0, 0.0, 1.0)
+    try:
+        import WorkingPlane
+
+        wp_axis = App.Vector(WorkingPlane.get_working_plane(update=False).axis)
+        if wp_axis.Length > 1e-9:
+            axis = wp_axis.normalize()
+    except Exception:
+        pass
+    across = axis.cross(plane_n)
+    if across.Length <= 1e-6:
+        # plane_n is (nearly) the working plane's axis: anything across plane_n is across both.
+        across = _fallback_perp_normal(plane_n)
+    else:
+        across.normalize()
+    side = plane_n.cross(across)
+    end_mm = p1_mm + across * length_mm
+    dimline_mm = p1_mm + across * (length_mm * 0.5) + side * (length_mm * 0.25)
+    return end_mm, dimline_mm
+
+
 def _create_draft_dimension_obj(doc, dim, world_m13, stats, force_hidden=False):
     before_names = {o.Name for o in doc.Objects}
     switched = False
@@ -5240,15 +5275,33 @@ def _create_draft_dimension_obj(doc, dim, world_m13, stats, force_hidden=False):
         switched, prev_name = _switch_active_doc(doc)
         import Draft
 
+        # Made across Draft's working plane first, then turned into place (#56).
+        tmp_end_mm, tmp_dimline_mm = _draft_creation_points(p1_mm, (p2_mm - p1_mm).Length, plane_n)
         if hasattr(Draft, "make_linear_dimension"):
-            obj = Draft.make_linear_dimension(p1_mm, p2_mm, dim_line=dimline_mm)
+            obj = Draft.make_linear_dimension(p1_mm, tmp_end_mm, dim_line=tmp_dimline_mm)
         else:
-            obj = Draft.make_dimension(p1_mm, p2_mm, dimline_mm)
+            obj = Draft.make_dimension(p1_mm, tmp_end_mm, tmp_dimline_mm)
         if obj is None:
             _cleanup_new_orphans(doc, before_names)
             return None
+        draft_normal = App.Vector(obj.Normal) if hasattr(obj, "Normal") else App.Vector(0.0, 0.0, 1.0)
         if hasattr(obj, "Normal"):
             obj.Normal = plane_n
+        obj.End = p2_mm
+        obj.Dimline = dimline_mm
+        if App.GuiUp and hasattr(obj, "ViewObject") and hasattr(obj.ViewObject, "FlipText"):
+            # Draft chose FlipText for the first step's direction; choose it again for the
+            # real one, as Draft would have.
+            try:
+                import WorkingPlane
+                from draftmake import make_dimension as _draft_make_dimension
+
+                wp = WorkingPlane.get_working_plane(update=False)
+                obj.ViewObject.FlipText = bool(
+                    _draft_make_dimension._get_flip_text_lin(p1_mm, p2_mm, wp, draft_normal)
+                )
+            except Exception:
+                pass
         dist_mm = (p2_mm - p1_mm).Length
         if hasattr(obj, "Distance"):
             try:
