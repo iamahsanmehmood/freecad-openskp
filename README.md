@@ -39,6 +39,13 @@ not a triangulated mesh) and rebuilds it as native FreeCAD `Part.Face` /
 transforms, so a component placed 50 times ends up in the right 50
 places, not just modeled once.
 
+**Import options** are under **Edit > Preferences > Import-Export > SketchUp**:
+the component layout, solids, assemblies, curved surfaces, texts and dimensions,
+and textured materials, each with its default. They are the same parameters as
+under Tools > Edit parameters > `BaseApp/Preferences/Mod/OpenSKP`, named below;
+the page stores a value only when it differs from its default. Arguments passed
+to `importSKP.import_skp()` from Python override them.
+
 **Component hierarchy** (the default below 1,000 definitions): the model tree
 follows SketchUp's own structure, so each part can be inspected, measured or
 rebuilt on its own.

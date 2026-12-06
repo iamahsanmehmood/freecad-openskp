@@ -97,6 +97,9 @@ jobs:
       - name: Run annotations option tests
         run: ${{ steps.locate.outputs.freecadcmd }} tests/test_annotations.py
 
+      - name: Run import preferences tests
+        run: ${{ steps.locate.outputs.freecadcmd }} tests/test_preferences.py
+
       - name: Run textured materials headless benchmark
         run: ${{ steps.locate.outputs.freecadcmd }} tests/bench_textures.py
 
@@ -159,6 +162,19 @@ jobs:
           if [ ! -f "$GUI_OUT/result.txt" ]; then echo "::error::the GUI check wrote no result"; exit 1; fi
           cat "$GUI_OUT/result.txt"
           head -1 "$GUI_OUT/result.txt" | grep -qx PASS
+
+      # The SketchUp page under Edit > Preferences > Import-Export (#57), in a fresh
+      # FreeCAD whose user data directory holds an installed copy of the add-on: FreeCAD
+      # must run freecad/openskp_importer/init_gui.py at startup for the page to exist.
+      - name: Preferences page, add-on installed
+        run: |
+          export FREECAD_USER_DATA="$RUNNER_TEMP/freecad-user-gui" GUI_OUT="$RUNNER_TEMP/gui-out"
+          mkdir -p "$FREECAD_USER_DATA/Mod/OpenSKP"
+          git archive HEAD | tar -x -C "$FREECAD_USER_DATA/Mod/OpenSKP"
+          xvfb-run -a -s "-screen 0 1600x1000x24" timeout 300 squashfs-root/AppRun "$GITHUB_WORKSPACE/tests/gui_preferences.py" || true
+          if [ ! -f "$GUI_OUT/preferences_result.txt" ]; then echo "::error::the preferences check wrote no result"; exit 1; fi
+          cat "$GUI_OUT/preferences_result.txt"
+          head -1 "$GUI_OUT/preferences_result.txt" | grep -qx PASS
 
       - name: Run textured materials GUI benchmark
         run: |

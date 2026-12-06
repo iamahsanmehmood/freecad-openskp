@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- feat: a SketchUp page under Edit > Preferences > Import-Export with every import option and its default; it stores the same parameters as before (`BaseApp/Preferences/Mod/OpenSKP`), and only values that differ from their default (#57)
 - fix(import): dimensions that run along the Draft working plane's axis (vertical ones, with the default plane) no longer make Draft print "Cannot normalize null vector" in the Python console while they are drawn (#56)
 - fix(import): the per-face messages about triangulated and skipped faces are log messages now, not warnings, so they no longer fill the Report View; the summary at the end of the import still gives the totals (#58)
 - fix(import): a hole wound the same way as its face's outer boundary (as some writers other than SketchUp save it) imported as an invalid face, drawn with the hole filled and the face around it missing; such holes are now turned round before the face is built, for straight-sided and circular holes alike
