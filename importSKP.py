@@ -683,7 +683,7 @@ def _make_face_shape(definition, face, curve_edge_counts=None, stats=None):
             triangles.append(shape)
     except Exception:
         return None
-    App.Console.PrintWarning(
+    App.Console.PrintLog(
         f"openskp: triangulated non-planar face {face.id} in "
         f"{definition.name or '(model root)'!r} into {len(triangles)} faces\n"
     )
@@ -1744,7 +1744,7 @@ def _build_own_geometry(
                 stats["triangles_built"] = stats.get("triangles_built", 0) + len(faces)
         else:
             stats["faces_skipped"] += 1
-            App.Console.PrintWarning(
+            App.Console.PrintLog(
                 f"openskp: skipped face {face.id} in {definition.name or '(model root)'!r}: "
                 "could not construct a valid face without changing its boundaries\n"
             )
