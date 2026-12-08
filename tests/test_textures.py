@@ -232,14 +232,28 @@ def _doc_snapshot(doc, stats):
     return objs, norm_colors
 
 
+_ROUNDTRIP_META_PROPS = frozenset(
+    ("SketchUpFaceMaterials", "SketchUpFaceColors", "SketchUpFaceTags")
+)
+
+
 def _without_text_placements(snap):
-    """``snap`` without the placements of text annotations. Since openskp 1.8.0 a
-    text's leader is read as a vector from its anchor, and the importer places the
-    label at anchor + leader as SketchUp does (checked against SketchUp in
-    test_annotations.check_text_labels_follow_their_leader); the pinned baseline
-    still puts it at the leader value itself. Everything else must still match."""
+    """``snap`` normalised for comparison against the pinned pre-textures
+    baseline: ignores text annotation placements (since openskp 1.8.0 a text's
+    leader is read as a vector from its anchor, checked in
+    test_annotations.check_text_labels_follow_their_leader) and ignores the
+    plain per-face round-trip metadata properties added in #55
+    (SketchUpFaceMaterials, SketchUpFaceColors, SketchUpFaceTags). Texture
+    properties and proxies remain strictly forbidden when textures=False."""
     objs, colors = snap
-    return [dict(o, placement=None) if o["is_text"] else o for o in objs], colors
+    out = []
+    for o in objs:
+        d = dict(o)
+        if d["is_text"]:
+            d["placement"] = None
+        d["props"] = [p for p in d["props"] if p not in _ROUNDTRIP_META_PROPS]
+        out.append(d)
+    return out, colors
 
 
 # Fixtures the pinned pre-textures importer reads differently for reasons

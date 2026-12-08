@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- feat(export): keep SketchUp material names and face-level tags through a round trip (#55). On import, each geometry object stores per-face SketchUp material names (`SketchUpFaceMaterials`), reference colours (`SketchUpFaceColors` on plain `Part::Feature` objects), and explicit face tags (`SketchUpFaceTags`, such as `"Glazing"` on window faces inside a component) in native `App::PropertyStringList` properties that survive saving and reopening `.FCStd` files and `MakeSolids` face sewing. On export, unchanged faces keep their original SketchUp material names (deduplicated across plain and textured objects, in both GUI and headless sessions) and write their own face tags back, while faces recoloured in FreeCAD (or created in FreeCAD) receive `Color_RRGGBB` materials.
 - feat: a SketchUp page under Edit > Preferences > Import-Export with every import option and its default; it stores the same parameters as before (`BaseApp/Preferences/Mod/OpenSKP`), and only values that differ from their default (#57)
 - fix(import): dimensions that run along the Draft working plane's axis (vertical ones, with the default plane) no longer make Draft print "Cannot normalize null vector" in the Python console while they are drawn (#56)
 - fix(import): the per-face messages about triangulated and skipped faces are log messages now, not warnings, so they no longer fill the Report View; the summary at the end of the import still gives the totals (#58)

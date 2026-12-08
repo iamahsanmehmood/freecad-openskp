@@ -178,7 +178,7 @@ textures=True)` imports SketchUp image textures alongside the B-rep geometry
 (#30):
 
 - When off (the default), the imported document has no Python proxy objects and
-  no extra properties. When on, **only** geometry objects with at least one
+  no texture properties. When on, **only** geometry objects with at least one
   textured face become `Part::FeaturePython` (rendering textures and crisp B-rep
   edges in a Coin3D `"Textured"` display mode, while `"Flat Lines"` and `"Shaded"`
   remain available for solid colours; mirrored placements of textured components
@@ -254,25 +254,27 @@ face's outer boundary and any holes are preserved, and exported world
 geometry matches the flat export (see `tests/test_export.py` and
 `tests/test_hierarchy.py`).
 
-**Layer export**: each exported object's own `Label` becomes its
-SketchUp layer/tag. This is an exact match for what layers-import
-already produces (one object per layer, `Label` set to the real layer
-name) - re-exporting an unmodified, just-imported set of layer objects
-reproduces the *same tags exactly*, verified directly on the real
-145-definition structural-framing file: all 11 imported layer names
-came back identical after a round trip through export and a fresh,
-independent re-parse. For freshly modelled FreeCAD content that was
-never imported, each object's own `Label` simply doubles as its
-exported tag.
+**Layer export**: imported tag groups and links keep their SketchUp tag in
+`SketchUpLayer`, and faces that carry their own SketchUp tag (for example,
+`"Glazing"` window faces inside a component on another tag) keep it in
+`SketchUpFaceTags` (a native `App::PropertyStringList` that survives saving and
+reopening `.FCStd` documents). Export writes each face's own tag back when set,
+falling back to the enclosing object's `SketchUpLayer` or (for freshly modelled
+FreeCAD content) its `Label`.
 
-**Material export**: plain `Part::Feature` objects export their
-`ViewObject.DiffuseColor` (one RGBA entry per `Shape.Faces`) as one SketchUp
-material per distinct colour, deduplicated across faces and objects under the
-GUI (`ViewObject` does not exist under headless `freecadcmd`, where plain
-objects still export geometry and tags). Objects imported with
-`ImportTextures` (`textures=True`) also export their textured materials,
-back-face paints, and per-face `front_uv` / `back_uv` mappings in both GUI and
-headless sessions.
+**Material export**: on import, geometry objects keep each face's SketchUp
+material name in `SketchUpFaceMaterials` (and its imported colour in
+`SketchUpFaceColors` on plain `Part::Feature` objects, or in
+`SketchUpFaceUVsJSON` on textured `Part::FeaturePython` objects), surviving
+`.FCStd` save and reopen. On export, faces whose `ViewObject.DiffuseColor` was
+not changed in FreeCAD (and all faces in headless `freecadcmd` sessions) keep
+their original SketchUp material names, deduplicated across faces and objects;
+only faces recoloured in FreeCAD or modelled directly in FreeCAD receive
+`Color_RRGGBB` (or `Color_RRGGBB_Axx` when translucent) names. Materials that
+were unused in the source `.skp` file (assigned to no face) are not written
+back. Objects imported with `ImportTextures` (`textures=True`) also export
+their textured materials, back-face paints, and per-face `front_uv` / `back_uv`
+mappings in both GUI and headless sessions.
 
 **Materials** carry over on import as `ViewObject.DiffuseColor` (one RGBA entry
 per `Shape.Faces`, FreeCAD's own per-face-colour mechanism): each face's own

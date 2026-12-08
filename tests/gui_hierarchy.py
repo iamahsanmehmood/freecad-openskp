@@ -1127,6 +1127,95 @@ def main():
             "colorize (plain/tint/shift/tint_half), capilla_quiroz_v17, .FCStd reopen, copy/undo, and without add-on"
         )
 
+        # Round-trip material names & face tags in real FreeCAD GUI (#55):
+        # import docs/samples/garden_studio.skp with textures=True, export directly,
+        # save/reopen .FCStd and export again, then recolour a plain-object face
+        # via real ViewObject.DiffuseColor -> Color_RRGGBB while unchanged faces keep
+        # their SketchUp material names and the 20 Glazing faces keep their tag.
+        gs_sample = os.path.join(repo_root, "docs", "samples", "garden_studio.skp")
+        if os.path.isfile(gs_sample):
+            import openskp
+
+            def _gs_sig(skp_file):
+                skp_h = openskp.SkpFile.open(skp_file)
+                mod = skp_h.parse()
+                lmap = (getattr(skp_h, "_parsed", None) or {}).get("layer_id_to_name") or {}
+                mnames = {m.id: m.name for m in mod.materials}
+                d_counts = {}
+                for d in mod.definitions.values():
+                    if d is mod.root:
+                        continue
+                    cc = {}
+                    for f in d.faces.values():
+                        k = (mnames.get(f.material_id, ""), lmap.get(f.layer, "Layer0") if f.layer else "Layer0")
+                        cc[k] = cc.get(k, 0) + 1
+                    d_counts[d.name] = cc
+                return sorted(m.name for m in mod.materials), sorted(
+                    m.name for m in mod.materials if m.texture is not None and m.texture.data
+                ), sorted(lay.name for lay in mod.layers), d_counts
+
+            gs_orig_all, gs_orig_tex, _gs_orig_layers, gs_orig_defs = _gs_sig(gs_sample)
+            gs_orig_used = sorted(n for n in gs_orig_all if n != "Foliage 3")
+
+            gs_doc = App.newDocument("GardenStudioGUI55")
+            importSKP.import_skp(gs_sample, gs_doc, merge=False, textures=True)
+            Gui.updateGui()
+
+            gs_rt_direct = os.path.join(OUT, "garden_studio_gui_direct.skp")
+            importSKP.export(list(gs_doc.Objects), gs_rt_direct)
+            d_mats, d_tex, d_layers, d_defs = _gs_sig(gs_rt_direct)
+            assert d_mats == gs_orig_used, (d_mats, gs_orig_used)
+            assert d_tex == gs_orig_tex, (d_tex, gs_orig_tex)
+            assert "Glazing" in d_layers, d_layers
+            assert d_defs == gs_orig_defs, (d_defs, gs_orig_defs)
+
+            gs_fcstd = os.path.join(OUT, "garden_studio_gui_55.FCStd")
+            gs_doc.saveAs(gs_fcstd)
+            App.closeDocument(gs_doc.Name)
+
+            gs_re = App.openDocument(gs_fcstd)
+            Gui.updateGui()
+            gs_rt_reopen = os.path.join(OUT, "garden_studio_gui_reopened.skp")
+            importSKP.export(list(gs_re.Objects), gs_rt_reopen)
+            r_mats, r_tex, r_layers, r_defs = _gs_sig(gs_rt_reopen)
+            assert r_mats == gs_orig_used, (r_mats, gs_orig_used)
+            assert r_tex == gs_orig_tex, (r_tex, gs_orig_tex)
+            assert "Glazing" in r_layers, r_layers
+            assert r_defs == gs_orig_defs, (r_defs, gs_orig_defs)
+
+            # Real GUI recolouring on a plain Part::Feature (Roof metal face -> red)
+            re_by_lbl = {o.Label: o for o in gs_re.Objects}
+            roof_obj = re_by_lbl["Roof geometry"]
+            assert roof_obj.TypeId == "Part::Feature"
+            dc_roof = list(roof_obj.ViewObject.DiffuseColor)
+            assert len(dc_roof) == 6
+            roof_metal_idx = list(roof_obj.SketchUpFaceMaterials).index("Roof metal")
+            dc_roof[roof_metal_idx] = (1.0, 0.0, 0.0, 1.0)
+            roof_obj.ViewObject.DiffuseColor = dc_roof
+            Gui.updateGui()
+
+            gs_recol_fcstd = os.path.join(OUT, "garden_studio_gui_recolored.FCStd")
+            gs_re.saveAs(gs_recol_fcstd)
+            App.closeDocument(gs_re.Name)
+
+            gs_re2 = App.openDocument(gs_recol_fcstd)
+            Gui.updateGui()
+            gs_rt_recol = os.path.join(OUT, "garden_studio_gui_recolored.skp")
+            importSKP.export(list(gs_re2.Objects), gs_rt_recol)
+            c_mats, c_tex, c_layers, c_defs = _gs_sig(gs_rt_recol)
+            assert "Color_FF0000" in c_mats, c_mats
+            assert "Fascia" in c_mats and "Roof metal" not in c_mats, c_mats
+            assert c_tex == gs_orig_tex, (c_tex, gs_orig_tex)
+            assert "Glazing" in c_layers and c_defs["Garden studio"][("Anthracite frame", "Glazing")] == 16
+            assert c_defs["Garden studio"][("Glass", "Glazing")] == 4
+            assert c_defs["Roof"] == {("Color_FF0000", "Roof"): 1, ("Fascia", "Roof"): 5}, c_defs["Roof"]
+            App.closeDocument(gs_re2.Name)
+            lines.append(
+                "round-trip (#55): garden_studio.skp in real GUI kept all 18 used material names, "
+                "4 textures, and 20 Glazing faces across direct export and .FCStd reopen; "
+                "recolouring Roof metal face yielded Color_FF0000 while keeping Fascia and Roof tag"
+            )
+
         _finish("PASS\n" + "\n".join(lines), 0)
     except BaseException:
         _finish("FAIL\n" + traceback.format_exc(), 1)
