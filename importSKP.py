@@ -325,6 +325,108 @@ def _resolve_face_color(face, model, inherited_material_id):
     return _material_rgba(mat)
 
 
+def _resolve_face_material_name(face, model, inherited_material_id):
+    """SketchUp name of a face's effective front material, or ``""`` when
+    unpainted or unnamed (matches ``_resolve_face_color``'s inheritance)."""
+    face_mat_id = getattr(face, "material_id", None)
+    mat_id = face_mat_id if face_mat_id is not None else inherited_material_id
+    if mat_id is None:
+        return ""
+    mats_by_id = getattr(model, "materials_by_id", None) or {}
+    mat = mats_by_id.get(mat_id)
+    mat_name = getattr(mat, "name", None) if mat is not None else None
+    if not mat_name:
+        return ""
+    return str(mat_name)
+
+
+def _resolve_face_tag(face, layer_id_to_name):
+    """A face's own explicit SketchUp tag name, or ``""`` when it is on the
+    default tag (``None``, ``0``, or ``"Layer0"``)."""
+    explicit = getattr(face, "layer_name", None)
+    if isinstance(explicit, str):
+        return "" if (not explicit or explicit == "Layer0") else explicit
+    raw_layer = getattr(face, "layer", None)
+    if raw_layer is None or raw_layer == 0 or raw_layer == "":
+        return ""
+    if isinstance(raw_layer, str):
+        return "" if raw_layer == "Layer0" else raw_layer
+    name = (layer_id_to_name or {}).get(raw_layer, "")
+    return "" if (not name or name == "Layer0") else name
+
+
+def _format_face_color_key(rgba):
+    r, g, b, a100 = _material_key(_safe_rgba_float(rgba))
+    return f"{r},{g},{b},{a100}"
+
+
+def _parse_face_color_key(text):
+    if not isinstance(text, str):
+        return None
+    parts = text.split(",")
+    if len(parts) != 4:
+        return None
+    try:
+        r, g, b, a100 = (int(p) for p in parts)
+    except ValueError:
+        return None
+    if not (0 <= r <= 255 and 0 <= g <= 255 and 0 <= b <= 255 and 0 <= a100 <= 100):
+        return None
+    return (r, g, b, a100)
+
+
+def _set_face_metadata_properties(obj, colors, face_materials, face_tags):
+    """Stores per-face SketchUp material names, reference colours, and own face
+    tags on ``obj`` in native ``App::PropertyStringList`` properties so they
+    survive saving and reopening ``.FCStd`` documents (#55)."""
+    shape = getattr(obj, "Shape", None)
+    n_faces = len(shape.Faces) if (shape is not None and not shape.isNull()) else 0
+    if n_faces == 0:
+        return
+
+    if face_materials is not None and len(face_materials) == n_faces and any(face_materials):
+        if "SketchUpFaceMaterials" not in obj.PropertiesList:
+            obj.addProperty(
+                "App::PropertyStringList",
+                "SketchUpFaceMaterials",
+                "SketchUp",
+                "Per-face SketchUp material names (empty when unpainted); "
+                "export keeps them when the face colour is unchanged",
+            )
+        obj.SketchUpFaceMaterials = [str(m or "") for m in face_materials]
+
+        # Store the imported per-face colour keys on plain objects (textured
+        # objects already store RGBA + UVs in SketchUpFaceUVsJSON) so export
+        # detects recolouring in FreeCAD and preserves solid materials headlessly.
+        if (
+            "SketchUpFaceUVsJSON" not in obj.PropertiesList
+            and colors is not None
+            and len(colors) == n_faces
+        ):
+            if "SketchUpFaceColors" not in obj.PropertiesList:
+                obj.addProperty(
+                    "App::PropertyStringList",
+                    "SketchUpFaceColors",
+                    "SketchUp",
+                    "Per-face imported SketchUp colours (r,g,b,a100) used to detect FreeCAD recolouring on export",
+                )
+                try:
+                    obj.setEditorMode("SketchUpFaceColors", 2)
+                except Exception:
+                    pass
+            obj.SketchUpFaceColors = [_format_face_color_key(c) for c in colors]
+
+    if face_tags is not None and len(face_tags) == n_faces and any(face_tags):
+        if "SketchUpFaceTags" not in obj.PropertiesList:
+            obj.addProperty(
+                "App::PropertyStringList",
+                "SketchUpFaceTags",
+                "SketchUp",
+                "Per-face SketchUp tags (empty for Layer0 / enclosing tag); export writes them back",
+            )
+        obj.SketchUpFaceTags = [str(t or "") for t in face_tags]
+
+
 def _nonplanar_triangles(points):
     """Triangulate a simple nonplanar loop, retaining its exact 3-D vertices.
 
@@ -742,10 +844,11 @@ def _reorient_uv_record_for_face(uv_rec, brep_face):
     return [front_e, back_e, flipped, skp_n]
 
 
-def _make_solids(faces, colors, stats, face_uvs=None):
+def _make_solids(faces, colors, stats, face_uvs=None, face_materials=None, face_tags=None):
     """Sews ``faces`` (one definition's own faces, with one RGBA each in
     ``colors``) and turns every closed shell into a solid (#21). Returns
-    ``(shapes, colors)`` (and updates ``face_uvs`` in place when given):
+    ``(shapes, colors)`` (and updates ``face_uvs``, ``face_materials``, and
+    ``face_tags`` in place when given):
     the solids, then every face no closed shell
     took, as they were, with the colours in the order of the result's
     faces. Sewing rebuilds faces, so each colour follows its face by
@@ -755,6 +858,8 @@ def _make_solids(faces, colors, stats, face_uvs=None):
         return [], []
     color_by_key = {}
     uv_by_key = {}
+    mat_by_key = {}
+    tag_by_key = {}
     indices_by_key = {}
     coms = []
     areas = []
@@ -763,6 +868,10 @@ def _make_solids(faces, colors, stats, face_uvs=None):
         color_by_key.setdefault(key, rgba)
         if face_uvs is not None and idx < len(face_uvs):
             uv_by_key.setdefault(key, face_uvs[idx])
+        if face_materials is not None and idx < len(face_materials):
+            mat_by_key.setdefault(key, face_materials[idx])
+        if face_tags is not None and idx < len(face_tags):
+            tag_by_key.setdefault(key, face_tags[idx])
         indices_by_key.setdefault(key, []).append(idx)
         coms.append(face.CenterOfMass)
         areas.append(face.Area)
@@ -774,6 +883,8 @@ def _make_solids(faces, colors, stats, face_uvs=None):
     solids = []
     solid_face_colors = []
     solid_face_uvs = []
+    solid_face_mats = []
+    solid_face_tags = []
     used_indices = set()
 
     def _default_uv_rec():
@@ -786,7 +897,9 @@ def _make_solids(faces, colors, stats, face_uvs=None):
             if cand not in used_indices:
                 used_indices.add(cand)
                 uv_r = _reorient_uv_record_for_face(face_uvs[cand], sf) if face_uvs is not None else None
-                return colors[cand], uv_r
+                m_r = face_materials[cand] if (face_materials is not None and cand < len(face_materials)) else ""
+                t_r = face_tags[cand] if (face_tags is not None and cand < len(face_tags)) else ""
+                return colors[cand], uv_r, m_r, t_r
         sf_com = sf.CenterOfMass
         sf_area = sf.Area
         tol_pos = max(1e-2, 1e-4 * sf.BoundBox.DiagonalLength)
@@ -809,13 +922,20 @@ def _make_solids(faces, colors, stats, face_uvs=None):
         if best_idx is not None:
             used_indices.add(best_idx)
             uv_r = _reorient_uv_record_for_face(face_uvs[best_idx], sf) if face_uvs is not None else None
-            return colors[best_idx], uv_r
+            m_r = face_materials[best_idx] if (face_materials is not None and best_idx < len(face_materials)) else ""
+            t_r = face_tags[best_idx] if (face_tags is not None and best_idx < len(face_tags)) else ""
+            return colors[best_idx], uv_r, m_r, t_r
         fallback_uv = (
             _reorient_uv_record_for_face(uv_by_key.get(sf_key, _default_uv_rec()), sf)
             if face_uvs is not None
             else None
         )
-        return color_by_key.get(sf_key, _DEFAULT_FACE_RGBA), fallback_uv
+        return (
+            color_by_key.get(sf_key, _DEFAULT_FACE_RGBA),
+            fallback_uv,
+            mat_by_key.get(sf_key, ""),
+            tag_by_key.get(sf_key, ""),
+        )
 
     for shell in sewn.Shells:
         if not shell.isClosed():
@@ -833,10 +953,14 @@ def _make_solids(faces, colors, stats, face_uvs=None):
             continue
         solids.append(solid)
         for sf in solid.Faces:
-            c_val, uv_val = _claim_source_face(sf)
+            c_val, uv_val, m_val, t_val = _claim_source_face(sf)
             solid_face_colors.append(c_val)
             if face_uvs is not None:
                 solid_face_uvs.append(uv_val)
+            if face_materials is not None:
+                solid_face_mats.append(m_val)
+            if face_tags is not None:
+                solid_face_tags.append(t_val)
     # A single self-closed curved face (such as a full Part.Sphere) has no
     # inter-face seam for sewShape() to wrap into sewn.Shells; promote its
     # 1-face closed shell directly.
@@ -859,6 +983,10 @@ def _make_solids(faces, colors, stats, face_uvs=None):
             solid_face_colors.append(rgba)
             if face_uvs is not None:
                 solid_face_uvs.append(_reorient_uv_record_for_face(face_uvs[idx], closed_solid.Faces[0]))
+            if face_materials is not None:
+                solid_face_mats.append(face_materials[idx] if idx < len(face_materials) else "")
+            if face_tags is not None:
+                solid_face_tags.append(face_tags[idx] if idx < len(face_tags) else "")
             used_indices.add(idx)
     if not solids:
         stats["faces_left_open"] = stats.get("faces_left_open", 0) + len(faces)
@@ -866,15 +994,25 @@ def _make_solids(faces, colors, stats, face_uvs=None):
     out_shapes = list(solids)
     out_colors = list(solid_face_colors)
     out_uvs = list(solid_face_uvs) if face_uvs is not None else None
+    out_mats = list(solid_face_mats) if face_materials is not None else None
+    out_tags = list(solid_face_tags) if face_tags is not None else None
     for idx, (face, rgba) in enumerate(zip(faces, colors)):
         if idx not in used_indices:
             out_shapes.append(face)
             out_colors.append(rgba)
             if out_uvs is not None:
                 out_uvs.append(face_uvs[idx])
+            if out_mats is not None:
+                out_mats.append(face_materials[idx] if idx < len(face_materials) else "")
+            if out_tags is not None:
+                out_tags.append(face_tags[idx] if idx < len(face_tags) else "")
             stats["faces_left_open"] = stats.get("faces_left_open", 0) + 1
     if out_uvs is not None:
         face_uvs[:] = out_uvs
+    if out_mats is not None:
+        face_materials[:] = out_mats
+    if out_tags is not None:
+        face_tags[:] = out_tags
     stats["solids_built"] = stats.get("solids_built", 0) + len(solids)
     return out_shapes, out_colors
 
@@ -1624,7 +1762,14 @@ def _build_face_uv_record(face, brep_face, model, inherited_material_id, tex_ctx
 
 
 def _build_own_geometry(
-    definition, model, stats, inherited_material_id, out_face_uvs=None, out_soft_midpoints=None
+    definition,
+    model,
+    stats,
+    inherited_material_id,
+    out_face_uvs=None,
+    out_soft_midpoints=None,
+    out_face_materials=None,
+    out_face_tags=None,
 ):
     """One definition's OWN faces and loose-edge runs (not its nested
     instances), in its local space: ``(shapes, colors)``, where ``colors``
@@ -1635,6 +1780,7 @@ def _build_own_geometry(
     import openskp
 
     tex_ctx = stats.get("_tex_ctx") if out_face_uvs is not None else None
+    layer_id_to_name = stats.get("_layer_id_to_name") or {}
     fit_curved = bool(stats.get("fit_curved_surfaces"))
     curve_edge_counts = None
     if fit_curved and getattr(definition, "arcs", None):
@@ -1667,6 +1813,12 @@ def _build_own_geometry(
                 stats[key] = stats.get(key, 0) + 1
                 shapes.append(surf_face)
                 colors.append(group_color)
+                if out_face_materials is not None:
+                    out_face_materials.append(
+                        _resolve_face_material_name(group_faces[0], model, inherited_material_id)
+                    )
+                if out_face_tags is not None:
+                    out_face_tags.append(_resolve_face_tag(group_faces[0], layer_id_to_name))
                 if tex_ctx is not None:
                     out_face_uvs.append(
                         _build_face_uv_record(
@@ -1734,6 +1886,12 @@ def _build_own_geometry(
             shapes.extend(faces)
             color = _resolve_face_color(face, model, inherited_material_id)
             colors.extend([color] * len(faces))
+            if out_face_materials is not None:
+                mat_name = _resolve_face_material_name(face, model, inherited_material_id)
+                out_face_materials.extend([mat_name] * len(faces))
+            if out_face_tags is not None:
+                face_tag = _resolve_face_tag(face, layer_id_to_name)
+                out_face_tags.extend([face_tag] * len(faces))
             if tex_ctx is not None:
                 for bf in faces:
                     out_face_uvs.append(
@@ -1796,7 +1954,14 @@ def _build_own_geometry(
     if stats.get("make_solids"):
         faces = [s for s in shapes if s.ShapeType == "Face"]
         others = [s for s in shapes if s.ShapeType != "Face"]
-        solid_shapes, colors = _make_solids(faces, colors, stats, face_uvs=out_face_uvs)
+        solid_shapes, colors = _make_solids(
+            faces,
+            colors,
+            stats,
+            face_uvs=out_face_uvs,
+            face_materials=out_face_materials,
+            face_tags=out_face_tags,
+        )
         shapes = solid_shapes + others
     return shapes, colors
 
@@ -2010,12 +2175,15 @@ def _get_local_shape(
 
     track_uvs = stats.get("_tex_ctx") is not None
     uv_cache = stats.setdefault("_merged_uv_cache", {}) if track_uvs else None
-    buckets: dict = {}  # layer_name -> {"shapes": [...], "colors": [...], ...}
+    meta_cache = stats.setdefault("_merged_face_meta_cache", {})
+    buckets: dict = {}  # layer_name -> {"shapes": [...], "colors": [...], "mats": [...], "tags": [...], ...}
 
     def bucket(layer_name):
         if track_uvs:
-            return buckets.setdefault(layer_name, {"shapes": [], "colors": [], "uvs": [], "soft": []})
-        return buckets.setdefault(layer_name, {"shapes": [], "colors": []})
+            return buckets.setdefault(
+                layer_name, {"shapes": [], "colors": [], "mats": [], "tags": [], "uvs": [], "soft": []}
+            )
+        return buckets.setdefault(layer_name, {"shapes": [], "colors": [], "mats": [], "tags": []})
 
     visible_def, hidden_def = _visible_and_hidden_faces(definition, stats)
     for part_def, part_key in ((visible_def, inherited_layer), (hidden_def, _hidden_bucket(inherited_layer))):
@@ -2023,13 +2191,24 @@ def _get_local_shape(
             continue
         own_uvs = [] if track_uvs else None
         own_soft = [] if track_uvs else None
+        own_mats = []
+        own_tags = []
         own_shapes, own_colors = _build_own_geometry(
-            part_def, model, stats, inherited_material_id, out_face_uvs=own_uvs, out_soft_midpoints=own_soft
+            part_def,
+            model,
+            stats,
+            inherited_material_id,
+            out_face_uvs=own_uvs,
+            out_soft_midpoints=own_soft,
+            out_face_materials=own_mats,
+            out_face_tags=own_tags,
         )
         if own_shapes:
             b = bucket(part_key)
             b["shapes"].extend(own_shapes)
             b["colors"].extend(own_colors)
+            b["mats"].extend(own_mats)
+            b["tags"].extend(own_tags)
             if track_uvs:
                 b["uvs"].extend(own_uvs)
                 b["soft"].extend(own_soft)
@@ -2055,6 +2234,7 @@ def _get_local_shape(
         stats["placements"] += 1
         matrix = _to_freecad_matrix(inst.matrix)
         child_uv_map = uv_cache.get(child_key, {}) if track_uvs else None
+        child_meta_map = meta_cache.get(child_key, {})
         for layer_name, (child_shape, child_colors) in child_buckets.items():
             placed = child_shape.copy()
             # checkScale=True: without it, Shape.transformShape() silently
@@ -2073,6 +2253,9 @@ def _get_local_shape(
             b = bucket(_hidden_bucket(layer_name) if inst.hidden else layer_name)
             b["shapes"].append(placed)
             b["colors"].extend(child_colors)
+            c_mats, c_tags = child_meta_map.get(layer_name, ([], []))
+            b["mats"].extend(c_mats)
+            b["tags"].extend(c_tags)
             if track_uvs:
                 c_uvs, c_soft = child_uv_map.get(layer_name, ([], []))
                 b["uvs"].extend(_transform_uv_records(c_uvs, inst.matrix, placed.Faces))
@@ -2084,13 +2267,16 @@ def _get_local_shape(
 
     result = {}
     uv_result = {} if track_uvs else None
+    meta_result = {}
     for layer_name, b in buckets.items():
         if not b["shapes"]:
             continue
         result[layer_name] = (Part.makeCompound(b["shapes"]), b["colors"])
+        meta_result[layer_name] = (b["mats"], b["tags"])
         if track_uvs:
             uv_result[layer_name] = (b["uvs"], b["soft"])
     shape_cache[key] = result
+    meta_cache[key] = meta_result
     if track_uvs:
         uv_cache[key] = uv_result
 
@@ -4560,7 +4746,18 @@ def _has_any_textured_face(face_uvs):
     return False
 
 
-def _create_geometry_object(doc, base_name, label, shape, colors, stats, face_uvs=None, soft_midpoints=None):
+def _create_geometry_object(
+    doc,
+    base_name,
+    label,
+    shape,
+    colors,
+    stats,
+    face_uvs=None,
+    soft_midpoints=None,
+    face_materials=None,
+    face_tags=None,
+):
     """Creates a plain ``Part::Feature`` unless ``textures=True`` and at least
     one face on ``shape`` uses a valid textured material, in which case only
     this object becomes ``Part::FeaturePython`` (#30)."""
@@ -4606,6 +4803,7 @@ def _create_geometry_object(doc, base_name, label, shape, colors, stats, face_uv
                 [round(p[0], 1), round(p[1], 1), round(p[2], 1)] for p in soft_midpoints[:8000]
             ]
         obj.SketchUpFaceUVsJSON = json.dumps(compact, separators=(",", ":"))
+        _set_face_metadata_properties(obj, colors, face_materials, face_tags)
         obj.Proxy = _TexturedObjectProxy(obj)
         stats["textured_objects"] = stats.get("textured_objects", 0) + 1
         if App.GuiUp and hasattr(obj, "ViewObject") and obj.ViewObject is not None:
@@ -4621,6 +4819,7 @@ def _create_geometry_object(doc, base_name, label, shape, colors, stats, face_uv
     obj = doc.addObject("Part::Feature", base_name)
     obj.Label = label
     obj.Shape = shape
+    _set_face_metadata_properties(obj, colors, face_materials, face_tags)
     if App.GuiUp and hasattr(obj, "ViewObject") and obj.ViewObject is not None:
         if len(colors) == len(shape.Faces):
             obj.ViewObject.DiffuseColor = colors
@@ -5693,9 +5892,17 @@ class _HierarchyImport:
         tex_on = self.stats.get("_tex_ctx") is not None
         face_uvs = [] if tex_on else None
         soft_mids = [] if tex_on else None
+        face_mats = []
+        face_tags = []
         shapes, colors = _build_own_geometry(
-            definition, self.model, self.stats, inherited_material_id,
-            out_face_uvs=face_uvs, out_soft_midpoints=soft_mids,
+            definition,
+            self.model,
+            self.stats,
+            inherited_material_id,
+            out_face_uvs=face_uvs,
+            out_soft_midpoints=soft_mids,
+            out_face_materials=face_mats,
+            out_face_tags=face_tags,
         )
         if not shapes:
             return None
@@ -5703,14 +5910,23 @@ class _HierarchyImport:
         if tex_on:
             self.stats["object_face_colors_pending"] = colors
             obj = _create_geometry_object(
-                self.doc, "Geometry", label, compound, colors, self.stats,
-                face_uvs=face_uvs, soft_midpoints=soft_mids,
+                self.doc,
+                "Geometry",
+                label,
+                compound,
+                colors,
+                self.stats,
+                face_uvs=face_uvs,
+                soft_midpoints=soft_mids,
+                face_materials=face_mats,
+                face_tags=face_tags,
             )
             self.stats.pop("object_face_colors_pending", None)
             self.stats["object_face_colors"][obj.Name] = colors
             return obj
         obj = self._add("Part::Feature", "Geometry", label)
         obj.Shape = compound
+        _set_face_metadata_properties(obj, colors, face_mats, face_tags)
         self._apply_colors(obj, colors)
         return obj
 
@@ -5931,7 +6147,9 @@ class _HierarchyImport:
                    "make_solids": self.stats.get("make_solids", False),
                    "fit_curved_surfaces": self.stats.get("fit_curved_surfaces", False),
                    "face_arcs_built": 0, "cylinders_built": 0, "cones_built": 0,
-                   "spheres_built": 0, "curved_groups_unfitted": 0}
+                   "spheres_built": 0, "curved_groups_unfitted": 0,
+                   "_layer_id_to_name": self.stats.get("_layer_id_to_name") or {},
+                   "_merged_face_meta_cache": self.stats.setdefault("_sheared_face_meta_cache", {})}
         if tex_ctx is not None:
             scratch["_tex_ctx"] = tex_ctx
             scratch["_merged_uv_cache"] = self.stats.setdefault("_sheared_uv_cache", {})
@@ -5942,6 +6160,7 @@ class _HierarchyImport:
             if tex_ctx is not None
             else {}
         )
+        meta_layer_map = scratch["_merged_face_meta_cache"].get((id(child), child_material, "Layer0"), {})
         mat_fc = _to_freecad_matrix(inst.matrix)
 
         if reason == "mirrored":
@@ -5951,6 +6170,7 @@ class _HierarchyImport:
             def _make_mirrored_tag_obj(bucket_key, obj_label):
                 shape, layer_colors = buckets[bucket_key]
                 l_uvs, l_soft = uv_layer_map.get(bucket_key, ([], []))
+                l_mats, l_tags = meta_layer_map.get(bucket_key, ([], []))
                 layer_name, hidden_in_skp = _bucket_layer(bucket_key)
                 tag_comp = Part.makeCompound([shape])
                 tag_comp.transformShape(mat_fc, False, True)
@@ -5961,8 +6181,16 @@ class _HierarchyImport:
                     xf_soft.append((mp.x, mp.y, mp.z))
                 colors_list = list(layer_colors)
                 gobj = _create_geometry_object(
-                    self.doc, "PlacedCopy", obj_label, tag_comp, colors_list, self.stats,
-                    face_uvs=xf_uvs, soft_midpoints=xf_soft,
+                    self.doc,
+                    "PlacedCopy",
+                    obj_label,
+                    tag_comp,
+                    colors_list,
+                    self.stats,
+                    face_uvs=xf_uvs,
+                    soft_midpoints=xf_soft,
+                    face_materials=list(l_mats),
+                    face_tags=list(l_tags),
                 )
                 self.stats["object_face_colors"][gobj.Name] = colors_list
                 eff_tag = (inst.layer or "Layer0") if layer_name == "Layer0" else layer_name
@@ -5989,11 +6217,14 @@ class _HierarchyImport:
             return obj
 
         def _sheared_copy(keys, copy_label):
-            shapes, colors, raw_uvs, raw_soft = [], [], [], []
+            shapes, colors, raw_uvs, raw_soft, raw_mats, raw_tags = [], [], [], [], [], []
             for layer_name in keys:
                 shape, layer_colors = buckets[layer_name]
                 shapes.append(shape)
                 colors.extend(layer_colors)
+                l_mats, l_tags = meta_layer_map.get(layer_name, ([], []))
+                raw_mats.extend(l_mats)
+                raw_tags.extend(l_tags)
                 if tex_ctx is not None:
                     l_uvs, l_soft = uv_layer_map.get(layer_name, ([], []))
                     raw_uvs.extend(l_uvs)
@@ -6007,13 +6238,22 @@ class _HierarchyImport:
                     mp = mat_fc.multVec(App.Vector(sm[0], sm[1], sm[2]))
                     xf_soft.append((mp.x, mp.y, mp.z))
                 copy = _create_geometry_object(
-                    self.doc, "PlacedCopy", copy_label, compound, colors, self.stats,
-                    face_uvs=xf_uvs, soft_midpoints=xf_soft,
+                    self.doc,
+                    "PlacedCopy",
+                    copy_label,
+                    compound,
+                    colors,
+                    self.stats,
+                    face_uvs=xf_uvs,
+                    soft_midpoints=xf_soft,
+                    face_materials=raw_mats,
+                    face_tags=raw_tags,
                 )
                 self.stats["object_face_colors"][copy.Name] = colors
             else:
                 copy = self._add("Part::Feature", "PlacedCopy", copy_label)
                 copy.Shape = compound
+                _set_face_metadata_properties(copy, colors, raw_mats, raw_tags)
                 self._apply_colors(copy, colors)
             return copy
 
@@ -6424,6 +6664,7 @@ def import_skp(
             saved_gui_selection = None
 
     skp_parsed = getattr(skp, "_parsed", None)
+    stats["_layer_id_to_name"] = (skp_parsed or {}).get("layer_id_to_name") or {}
     import_succeeded = False
     try:
         if merge:
@@ -6471,6 +6712,9 @@ def import_skp(
             tex_ctx_done.clear()
         stats.pop("_merged_uv_cache", None)
         stats.pop("_sheared_uv_cache", None)
+        stats.pop("_merged_face_meta_cache", None)
+        stats.pop("_sheared_face_meta_cache", None)
+        stats.pop("_layer_id_to_name", None)
         skp = None
         model = None
         skp_parsed = None
@@ -6611,6 +6855,7 @@ def _import_merged(doc, model, stats, progress, annotations=False, skp_parsed=No
         if stats.get("_tex_ctx") is not None
         else None
     )
+    root_meta_map = stats.get("_merged_face_meta_cache", {}).get((id(model.root), None, "Layer0"), {})
 
     layer_hidden = {layer.name: layer.hidden for layer in model.layers}
     # Kept on stats (not just applied to the ViewObject below) so this is
@@ -6623,11 +6868,20 @@ def _import_merged(doc, model, stats, progress, annotations=False, skp_parsed=No
         base_name = "".join(c if c.isalnum() else "_" for c in layer_name) or "Layer"
         if hidden_in_skp:
             base_name += "_hidden"
+        l_mats, l_tags = root_meta_map.get(bucket_key, ([], []))
         if root_uv_map is not None:
             l_uvs, l_soft = root_uv_map.get(bucket_key, ([], []))
             obj = _create_geometry_object(
-                doc, f"SketchUpImport_{base_name}", obj_label, shape, colors, stats,
-                face_uvs=l_uvs, soft_midpoints=l_soft,
+                doc,
+                f"SketchUpImport_{base_name}",
+                obj_label,
+                shape,
+                colors,
+                stats,
+                face_uvs=l_uvs,
+                soft_midpoints=l_soft,
+                face_materials=l_mats,
+                face_tags=l_tags,
             )
             stats["layer_face_colors"][obj_label] = colors
             if App.GuiUp and layer_hidden.get(layer_name, False) and not hidden_in_skp:
@@ -6637,6 +6891,7 @@ def _import_merged(doc, model, stats, progress, annotations=False, skp_parsed=No
             obj = doc.addObject("Part::Feature", f"SketchUpImport_{base_name}")
             obj.Label = obj_label
             obj.Shape = shape
+            _set_face_metadata_properties(obj, colors, l_mats, l_tags)
             stats["layer_face_colors"][obj_label] = colors
             if App.GuiUp:
                 if len(colors) == len(shape.Faces):
@@ -6793,42 +7048,112 @@ def _material_name(key):
     return name
 
 
-def _register_face_materials(obj, builder, material_handle_by_key, used_mat_names=None):
-    """Returns a list of material handles, one per obj.Shape.Faces entry
-    (all None where no per-face color is available), registering any
-    newly-seen distinct color via openskp's builder.add_material() as
-    it's first encountered - the same Material reused across many faces
-    (or objects) registers exactly once, not once per face.
+def _register_solid_material(builder, material_handle_by_key, used_mat_names, rgba, mname, stats=None):
+    """Registers a solid-colour SketchUp material once per distinct
+    ``(r, g, b, a100, name)`` tuple, sharing the deduplication table across
+    plain ``Part::Feature`` objects and solid faces on textured objects."""
+    ckey = _material_key(_safe_rgba_float(rgba))
+    clean_name = (mname or "")[:120]
+    skey = ("solid", *ckey, clean_name)
+    if skey not in material_handle_by_key:
+        r_i, g_i, b_i, a100 = ckey
+        base_name = (clean_name or _material_name(ckey))[:120]
+        skp_mname = (
+            _unique_material_export_name(base_name, used_mat_names)
+            if used_mat_names is not None
+            else base_name
+        )
+        try:
+            material_handle_by_key[skey] = builder.add_material(
+                skp_mname, (r_i, g_i, b_i), opacity=None if a100 >= 100 else a100 / 100.0
+            )
+        except Exception:
+            if stats is not None:
+                stats["materials_failed"] = stats.get("materials_failed", 0) + 1
+            return None
+    return material_handle_by_key[skey]
 
-    Reads obj.ViewObject.DiffuseColor - only meaningful under the real
-    GUI (ViewObject doesn't exist under headless freecadcmd, matching
-    materials-import's own limitation) and only trusted when its length
-    already matches Shape.Faces exactly (the same invariant import
-    itself relies on when applying colors - a mismatch means the color
-    data doesn't actually describe this exact shape, e.g. it's stale
-    from before some edit, so this skips it rather than misapplying
-    colors to the wrong faces)."""
+
+def _register_face_materials(obj, builder, material_handle_by_key, used_mat_names=None, stats=None):
+    """Returns a list of material handles, one per ``obj.Shape.Faces`` entry
+    (``None`` where a face is unpainted or has no colour data).
+
+    For objects imported from SketchUp, keeps each face's original SketchUp
+    material name from ``SketchUpFaceMaterials`` whenever its current
+    ``ViewObject.DiffuseColor`` still matches the imported colour in
+    ``SketchUpFaceColors`` (and headlessly without ``ViewObject``), falling
+    back to ``Color_RRGGBB`` only for faces recoloured in FreeCAD or created
+    in FreeCAD (#55).
+    """
     shape = obj.Shape
-    if not (App.GuiUp and hasattr(obj, "ViewObject")):
-        return [None] * len(shape.Faces)
-    try:
-        colors = list(obj.ViewObject.DiffuseColor)
-    except Exception:
-        return [None] * len(shape.Faces)
-    if len(colors) != len(shape.Faces):
-        return [None] * len(shape.Faces)
+    n_faces = len(shape.Faces)
+    if n_faces == 0:
+        return []
+
+    gui_colors = None
+    if App.GuiUp and hasattr(obj, "ViewObject") and obj.ViewObject is not None:
+        try:
+            cand_c = list(obj.ViewObject.DiffuseColor)
+            if len(cand_c) == n_faces:
+                gui_colors = [_safe_rgba_float(c) for c in cand_c]
+            elif len(cand_c) == 1:
+                gui_colors = [_safe_rgba_float(cand_c[0])] * n_faces
+        except Exception:
+            gui_colors = None
+
+    raw_mats = getattr(obj, "SketchUpFaceMaterials", None)
+    raw_cols = getattr(obj, "SketchUpFaceColors", None)
+    has_stored_mats = isinstance(raw_mats, (list, tuple)) and len(raw_mats) == n_faces
+    has_stored_cols = isinstance(raw_cols, (list, tuple)) and len(raw_cols) == n_faces
+
+    if gui_colors is None and not (has_stored_mats and has_stored_cols):
+        return [None] * n_faces
 
     handles = []
-    for c in colors:
-        key = _material_key(c)
-        if key not in material_handle_by_key:
-            r, g, b, a100 = key
-            opacity = a100 / 100.0
-            mname = _unique_material_export_name(_material_name(key), used_mat_names) if used_mat_names is not None else _material_name(key)
-            material_handle_by_key[key] = builder.add_material(
-                mname, (r, g, b), opacity=None if opacity >= 1.0 else opacity
+    for i in range(n_faces):
+        g_rgba = gui_colors[i] if gui_colors is not None else None
+        if has_stored_mats:
+            s_name = (str(raw_mats[i]).strip() if raw_mats[i] else "")
+            s_key = _parse_face_color_key(raw_cols[i]) if has_stored_cols else None
+            if g_rgba is not None:
+                g_key = _material_key(g_rgba)
+                if s_key is not None:
+                    if g_key[:3] == s_key[:3] and abs(g_key[3] - s_key[3]) <= 2:
+                        if s_name:
+                            s_rgba = (s_key[0] / 255.0, s_key[1] / 255.0, s_key[2] / 255.0, s_key[3] / 100.0)
+                            h = _register_solid_material(
+                                builder, material_handle_by_key, used_mat_names, s_rgba, s_name, stats=stats
+                            )
+                        else:
+                            h = None
+                    else:
+                        h = _register_solid_material(
+                            builder, material_handle_by_key, used_mat_names, g_rgba, None, stats=stats
+                        )
+                else:
+                    h = _register_solid_material(
+                        builder,
+                        material_handle_by_key,
+                        used_mat_names,
+                        g_rgba,
+                        s_name or None,
+                        stats=stats,
+                    )
+            else:
+                if s_name and s_key is not None:
+                    s_rgba = (s_key[0] / 255.0, s_key[1] / 255.0, s_key[2] / 255.0, s_key[3] / 100.0)
+                    h = _register_solid_material(
+                        builder, material_handle_by_key, used_mat_names, s_rgba, s_name, stats=stats
+                    )
+                else:
+                    h = None
+            handles.append(h)
+        else:
+            handles.append(
+                _register_solid_material(
+                    builder, material_handle_by_key, used_mat_names, g_rgba, None, stats=stats
+                )
             )
-        handles.append(material_handle_by_key[key])
     return handles
 
 
@@ -7454,20 +7779,9 @@ def _register_export_object_faces(obj, builder, material_handle_by_key, used_mat
                 gui_colors = None
 
         def _reg_solid_fallback(rgba, mname):
-            ckey = _material_key(_safe_rgba_float(rgba))
-            skey = ("solid", *ckey, (mname or "")[:120])
-            if skey not in material_handle_by_key:
-                r_i, g_i, b_i, a100 = ckey
-                skp_mname = _unique_material_export_name((mname or _material_name(ckey))[:120], used_mat_names)
-                try:
-                    material_handle_by_key[skey] = builder.add_material(
-                        skp_mname, (r_i, g_i, b_i), opacity=None if a100 >= 100 else a100 / 100.0
-                    )
-                except Exception:
-                    if stats is not None:
-                        stats["materials_failed"] = stats.get("materials_failed", 0) + 1
-                    return None
-            return material_handle_by_key[skey]
+            return _register_solid_material(
+                builder, material_handle_by_key, used_mat_names, rgba, mname, stats=stats
+            )
 
         def _reg_side(side_entry, gui_rgba_override=None, local_normal_sign=1.0, alpha_only_override=None):
             if side_entry is None:
@@ -7624,8 +7938,22 @@ def _register_export_object_faces(obj, builder, material_handle_by_key, used_mat
             specs.append((f_h, b_h, f_uv, b_uv))
         return specs
 
-    solid_handles = _register_face_materials(obj, builder, material_handle_by_key, used_mat_names=used_mat_names)
+    solid_handles = _register_face_materials(
+        obj, builder, material_handle_by_key, used_mat_names=used_mat_names, stats=stats
+    )
     return [(h, None, None, None) for h in solid_handles]
+
+
+def _object_face_tag_names(obj):
+    """Returns per-face explicit SketchUp tag names from ``SketchUpFaceTags``
+    when its length matches ``obj.Shape.Faces``, else ``None``."""
+    shape = getattr(obj, "Shape", None)
+    if shape is None or shape.isNull():
+        return None
+    raw_tags = getattr(obj, "SketchUpFaceTags", None)
+    if not isinstance(raw_tags, (list, tuple)) or len(raw_tags) != len(shape.Faces):
+        return None
+    return [(str(t).strip() if t else "") for t in raw_tags]
 
 
 def _build_three_uv_pins(outer_pts, local_pts, uv_fn, normal_sign=1.0):
@@ -7707,7 +8035,15 @@ def _build_three_uv_pins(outer_pts, local_pts, uv_fn, normal_sign=1.0):
     return None
 
 
-def _write_extracted_faces(target_builder, extracted, stats, layer_handle, face_material_specs, hidden=False):
+def _write_extracted_faces(
+    target_builder,
+    extracted,
+    stats,
+    layer_handle,
+    face_material_specs,
+    hidden=False,
+    face_layer_handles=None,
+):
     for item in extracted:
         if len(item) == 5:
             outer_pts, holes, face_idx, local_pts, n_sign = item
@@ -7723,13 +8059,22 @@ def _write_extracted_faces(target_builder, extracted, stats, layer_handle, face_
             front_mat, back_mat, front_uv_fn, back_uv_fn = spec
         else:
             front_mat, back_mat, front_uv_fn, back_uv_fn = spec, None, None, None
+        face_layer = (
+            face_layer_handles[face_idx]
+            if (
+                face_layer_handles
+                and face_idx < len(face_layer_handles)
+                and face_layer_handles[face_idx] is not None
+            )
+            else layer_handle
+        )
         front_uv = _build_three_uv_pins(outer_pts, local_pts, front_uv_fn, normal_sign=n_sign) if front_mat is not None else None
         back_uv = _build_three_uv_pins(outer_pts, local_pts, back_uv_fn, normal_sign=n_sign) if back_mat is not None else None
         try:
             target_builder.add_face(
                 outer_pts,
                 holes=holes,
-                layer=layer_handle,
+                layer=face_layer,
                 material=front_mat,
                 back_material=back_mat,
                 front_uv=front_uv,
@@ -7744,7 +8089,7 @@ def _write_extracted_faces(target_builder, extracted, stats, layer_handle, face_
                     target_builder.add_face(
                         outer_pts,
                         holes=holes,
-                        layer=layer_handle,
+                        layer=face_layer,
                         material=front_mat,
                         back_material=back_mat,
                         hidden=hidden,
@@ -7774,12 +8119,15 @@ def export(exportList, filename):
     (``_hidden_in_sketchup``) is written with SketchUp's Hide flag: faces with
     ``add_face(hidden=True)``, placements with ``add_instance(hidden=True)``.
 
-    Tags come from ``SketchUpLayer`` on imported tag groups and links; for
-    plain objects that were never part of an imported hierarchy, each
-    object's ``Label`` becomes its SketchUp tag. Textured ``Part::FeaturePython``
-    objects (#30) export their textured materials and per-face front/back UVs
-    (in both headless and GUI sessions); plain ``Part::Feature`` objects export
-    their deduplicated ``ViewObject.DiffuseColor`` materials under the GUI.
+    Tags come from per-face ``SketchUpFaceTags`` when present (#55), otherwise
+    ``SketchUpLayer`` on imported tag groups and links; for plain objects that
+    were never part of an imported hierarchy, each object's ``Label`` becomes
+    its SketchUp tag. Textured ``Part::FeaturePython`` objects (#30) export
+    their textured materials and per-face front/back UVs (in both headless and
+    GUI sessions); plain ``Part::Feature`` objects preserve original SketchUp
+    material names from ``SketchUpFaceMaterials`` / ``SketchUpFaceColors`` (#55)
+    when unchanged (in both headless and GUI sessions) and export
+    ``Color_RRGGBB`` materials for faces recoloured or created in FreeCAD.
     """
     from openskp import create
 
@@ -7818,18 +8166,37 @@ def export(exportList, filename):
     layer_names.extend(layer for _, _, layer, _ in root_leaves)
     layer_names.extend(layer for _, _, _, _, layer, _ in root_instances)
 
+    object_face_tag_lists = {}
+    for obj in all_leaf_objs:
+        if id(obj) not in object_face_tag_lists:
+            ftags = _object_face_tag_names(obj)
+            object_face_tag_lists[id(obj)] = ftags
+            if ftags:
+                layer_names.extend(ftags)
+
     layer_handle_by_label = {}
     for layer in layer_names:
         if layer and layer != "Layer0" and layer not in layer_handle_by_label:
             layer_handle_by_label[layer] = builder.add_layer(layer)
+
+    object_face_layer_handles = {
+        oid: [layer_handle_by_label.get(t) if (t and t != "Layer0") else None for t in ftags]
+        for oid, ftags in object_face_tag_lists.items()
+        if ftags
+    }
 
     def_handles = {}
     for plan in ordered_definitions:
         with builder.add_component_definition(plan["name"]) as db:
             for obj, extracted, layer, hidden in plan["leaves"]:
                 _write_extracted_faces(
-                    db, extracted, stats, layer_handle_by_label.get(layer),
-                    object_material_specs.get(id(obj)), hidden=hidden,
+                    db,
+                    extracted,
+                    stats,
+                    layer_handle_by_label.get(layer),
+                    object_material_specs.get(id(obj)),
+                    hidden=hidden,
+                    face_layer_handles=object_face_layer_handles.get(id(obj)),
                 )
             for inst_name, child_key, m3, trans, layer, hidden in plan["instances"]:
                 db.add_instance(
@@ -7847,8 +8214,13 @@ def export(exportList, filename):
 
     for obj, extracted, layer, hidden in root_leaves:
         _write_extracted_faces(
-            builder, extracted, stats, layer_handle_by_label.get(layer),
-            object_material_specs.get(id(obj)), hidden=hidden,
+            builder,
+            extracted,
+            stats,
+            layer_handle_by_label.get(layer),
+            object_material_specs.get(id(obj)),
+            hidden=hidden,
+            face_layer_handles=object_face_layer_handles.get(id(obj)),
         )
     for inst_name, def_key, m3, trans, layer, hidden in root_instances:
         builder.add_instance(
