@@ -1207,27 +1207,94 @@ def main():
             assert 'module="importSKP"' in _old_gui_xml and 'class="_TexturedViewProviderProxy"' in _old_gui_xml
             assert 'class="_TextureStoreViewProviderProxy"' in _old_gui_xml
 
-            v060_doc = App.openDocument(v060_fcstd)
-            try:
-                Gui.updateGui()
-                v060_fps = [o for o in v060_doc.Objects if o.TypeId == "Part::FeaturePython"]
-                v060_stores = [o for o in v060_doc.Objects if getattr(o, "IsSketchUpTextureStore", False)]
-                assert len(v060_fps) == 3 and len(v060_stores) == 1
-                for _fp in v060_fps:
-                    assert isinstance(_fp.Proxy, textures._TexturedObjectProxy), type(_fp.Proxy)
-                    assert isinstance(_fp.ViewObject.Proxy, view_providers._TexturedViewProviderProxy), type(_fp.ViewObject.Proxy)
-                    assert _fp.ViewObject.DisplayMode == "Textured", _fp.ViewObject.DisplayMode
-                assert isinstance(v060_stores[0].Proxy, textures._TextureStoreProxy)
-                assert isinstance(v060_stores[0].ViewObject.Proxy, view_providers._TextureStoreViewProviderProxy)
-                v060_root_fp = [o for o in v060_fps if o.Label == "textures_uv_2017 geometry"][0]
-                _v060_dig, _v060_uvs = _extract_coin_texture_state(v060_root_fp.ViewObject.RootNode)
-                assert len(_v060_dig) >= 1 and len(_v060_uvs) >= 1, (
-                    f"v0.6.0 GUI .FCStd did not rebuild Coin textures: {_v060_dig}, {len(_v060_uvs)}"
+            # Open the v0.6.0 GUI .FCStd COLD in a fresh GUI subprocess whose
+            # FREECAD_USER_DATA/Mod/OpenSKP holds the installed new add-on (no
+            # pre-import of importSKP!), proving FreeCAD's PropertyPythonObject::Restore
+            # permits Mod/OpenSKP/importSKP.py and restores all 4 proxies + Coin textures.
+            v060_new_user = os.path.join(v060_dir, "new_addon_user")
+            v060_new_mod = os.path.join(v060_new_user, "Mod", "OpenSKP")
+            os.makedirs(v060_new_mod, exist_ok=True)
+            shutil.copytree(os.path.join(repo_root, "freecad"), os.path.join(v060_new_mod, "freecad"))
+            for _fn in ("importSKP.py", "package.xml", "LICENSE", "icon.svg"):
+                _src_f = os.path.join(repo_root, _fn)
+                if os.path.isfile(_src_f):
+                    shutil.copy2(_src_f, os.path.join(v060_new_mod, _fn))
+
+            v060_open_json = os.path.join(v060_dir, "open_result.json")
+            v060_open_script = os.path.join(v060_dir, "open_v060_gui.py")
+            with open(v060_open_script, "w", encoding="utf-8") as _fh_osc:
+                _fh_osc.write(
+                    "import json, os, sys, traceback\n"
+                    f"repo = {repo_root!r}\n"
+                    "sys.path[:] = [p for p in sys.path if os.path.abspath(p or '.') != os.path.abspath(repo)]\n"
+                    "from PySide import QtCore\n"
+                    "def run_open():\n"
+                    "    try:\n"
+                    "        assert 'importSKP' not in sys.modules\n"
+                    "        import FreeCAD as App, FreeCADGui as Gui\n"
+                    f"        doc = App.openDocument({v060_fcstd!r})\n"
+                    "        Gui.updateGui()\n"
+                    "        from freecad.openskp_importer import textures, view_providers\n"
+                    "        fps = [o for o in doc.Objects if o.TypeId == 'Part::FeaturePython']\n"
+                    "        stores = [o for o in doc.Objects if getattr(o, 'IsSketchUpTextureStore', False)]\n"
+                    "        assert len(fps) == 3 and len(stores) == 1, (len(fps), len(stores))\n"
+                    "        for fp in fps:\n"
+                    "            assert isinstance(fp.Proxy, textures._TexturedObjectProxy), type(fp.Proxy)\n"
+                    "            assert isinstance(fp.ViewObject.Proxy, view_providers._TexturedViewProviderProxy), type(fp.ViewObject.Proxy)\n"
+                    "            assert fp.ViewObject.DisplayMode == 'Textured', fp.ViewObject.DisplayMode\n"
+                    "        assert isinstance(stores[0].Proxy, textures._TextureStoreProxy), type(stores[0].Proxy)\n"
+                    "        assert isinstance(stores[0].ViewObject.Proxy, view_providers._TextureStoreViewProviderProxy), type(stores[0].ViewObject.Proxy)\n"
+                    "        root_fp = [o for o in fps if o.Label == 'textures_uv_2017 geometry'][0]\n"
+                    "        tex_nodes = 0\n"
+                    "        uv_nodes = 0\n"
+                    "        def _walk(n, inside):\n"
+                    "            nonlocal tex_nodes, uv_nodes\n"
+                    "            if n is None:\n"
+                    "                return\n"
+                    "            tn = n.getTypeId().getName()\n"
+                    "            tname = tn.getString() if hasattr(tn, 'getString') else str(tn)\n"
+                    "            on = n.getName()\n"
+                    "            oname = on.getString() if hasattr(on, 'getString') else str(on)\n"
+                    "            ins = inside or (oname == 'OpenSKPTexturedRoot')\n"
+                    "            if ins and tname == 'Texture2':\n"
+                    "                tex_nodes += 1\n"
+                    "            elif ins and tname == 'TextureCoordinate2':\n"
+                    "                uv_nodes += 1\n"
+                    "            if hasattr(n, 'getNumChildren'):\n"
+                    "                for i in range(n.getNumChildren()):\n"
+                    "                    _walk(n.getChild(i), ins)\n"
+                    "        _walk(root_fp.ViewObject.RootNode, False)\n"
+                    "        assert tex_nodes >= 1 and uv_nodes >= 1, (tex_nodes, uv_nodes)\n"
+                    "        App.closeDocument(doc.Name)\n"
+                    f"        open({v060_open_json!r}, 'w').write(json.dumps({{'ok': True, 'tex_nodes': tex_nodes, 'uv_nodes': uv_nodes}}))\n"
+                    "        os._exit(0)\n"
+                    "    except BaseException:\n"
+                    f"        open({v060_open_json!r}, 'w').write(json.dumps({{'ok': False, 'err': traceback.format_exc()}}))\n"
+                    "        os._exit(1)\n"
+                    "QtCore.QTimer.singleShot(2500, run_open)\n"
+                    "QtCore.QTimer.singleShot(60000, lambda: os._exit(2))\n"
                 )
+            v060_open_env = dict(os.environ)
+            v060_open_env.pop("PYTHONPATH", None)
+            v060_open_env["FREECAD_USER_DATA"] = v060_new_user
+            v060_open_proc = subprocess.run(
+                [apprun_cand, v060_open_script],
+                cwd=v060_dir,
+                env=v060_open_env,
+                capture_output=True,
+                text=True,
+                timeout=90,
+            )
+            try:
+                assert os.path.isfile(v060_open_json), (
+                    f"v0.6.0 cold GUI reopen subprocess wrote no result (rc={v060_open_proc.returncode}):\n"
+                    f"{v060_open_proc.stdout}\n{v060_open_proc.stderr}"
+                )
+                v060_open_res = json.loads(open(v060_open_json, encoding="utf-8").read())
+                assert v060_open_res.get("ok"), v060_open_res
             finally:
-                App.closeDocument(v060_doc.Name)
                 shutil.rmtree(v060_dir, ignore_errors=True)
-            lines.append("v0.6.0 GUI .FCStd backward compatibility verified (all 4 legacy importSKP proxies restored + Coin textures rendered)")
+            lines.append("v0.6.0 GUI .FCStd cold reopen verified (Mod/OpenSKP/importSKP.py permitted, all 4 proxies + Coin textures restored)")
 
         lines.append(
             "textures (#30): selective Part::FeaturePython + Coin3D SoTexture2 verified on 2017/2021 UV/projected, "

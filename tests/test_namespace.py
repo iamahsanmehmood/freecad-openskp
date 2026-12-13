@@ -103,10 +103,13 @@ def check_shim_surface_and_console_isolation():
 def check_open_v060_release_fcstd():
     """Creates a real .FCStd using actual release v0.6.0's root importSKP.py
     in a clean freecadcmd subprocess, verifies Document.xml records legacy
-    module='importSKP', and opens it with the new namespaced add-on."""
-    import FreeCAD as App
-    import openskp
-    from freecad.openskp_importer import exporter, textures
+    module='importSKP', then installs the new namespaced add-on into a fresh
+    FREECAD_USER_DATA/Mod/OpenSKP and opens that .FCStd COLD (without
+    pre-importing importSKP) to prove FreeCAD's PropertyPythonObject::Restore
+    allow-list accepts Mod/OpenSKP/importSKP.py and restores all proxies while
+    keeping Coin view_providers unloaded."""
+    import json
+    import shutil
 
     legacy_src = subprocess.check_output(
         ["git", "-C", REPO, "show", f"{RELEASE_0_6_0_COMMIT}:importSKP.py"],
@@ -163,32 +166,74 @@ def check_open_v060_release_fcstd():
         assert 'class="_TextureStoreProxy"' in doc_xml
         assert "freecad.openskp_importer" not in doc_xml
 
-        # Open the v0.6.0 document in the current process running the namespaced add-on.
-        reopened = App.openDocument(legacy_fcstd)
-        try:
-            fps = [o for o in reopened.Objects if o.TypeId == "Part::FeaturePython"]
-            stores = [o for o in reopened.Objects if getattr(o, "IsSketchUpTextureStore", False)]
-            assert len(fps) == 3, f"expected 3 textured objects from v0.6.0 .FCStd, got {len(fps)}"
-            assert len(stores) == 1, f"expected 1 texture store from v0.6.0 .FCStd, got {len(stores)}"
-            for fp in fps:
-                assert isinstance(fp.Proxy, textures._TexturedObjectProxy), (fp.Name, type(fp.Proxy))
-                assert fp.SketchUpTextureStore is stores[0], fp.Name
-                assert not fp.Shape.isNull() and len(fp.Shape.Faces) > 0, fp.Name
-            assert isinstance(stores[0].Proxy, textures._TextureStoreProxy), type(stores[0].Proxy)
+        # Install the current namespaced add-on into a fresh FREECAD_USER_DATA/Mod/OpenSKP
+        # and open the v0.6.0 .FCStd COLD (no pre-import of importSKP!).
+        new_user = os.path.join(tmp, "new_addon_user")
+        new_mod = os.path.join(new_user, "Mod", "OpenSKP")
+        os.makedirs(new_mod, exist_ok=True)
+        shutil.copytree(os.path.join(REPO, "freecad"), os.path.join(new_mod, "freecad"))
+        for fn in ("importSKP.py", "package.xml", "LICENSE", "icon.svg"):
+            src_f = os.path.join(REPO, fn)
+            if os.path.isfile(src_f):
+                shutil.copy2(src_f, os.path.join(new_mod, fn))
 
-            mats, blobs = textures._read_store_pack(stores[0])
-            assert len(mats) >= 2 and len(blobs) >= 2, (mats.keys(), blobs.keys())
+        rt_skp = os.path.join(tmp, "v060_roundtrip.skp")
+        out_json = os.path.join(tmp, "cold_open_result.json")
+        open_script = os.path.join(tmp, "cold_open_v060.py")
+        with open(open_script, "w", encoding="utf-8") as fh:
+            fh.write(
+                "import json, os, sys, traceback\n"
+                f"repo = {REPO!r}\n"
+                "sys.path[:] = [p for p in sys.path if os.path.abspath(p or '.') != os.path.abspath(repo)]\n"
+                "try:\n"
+                "    assert 'importSKP' not in sys.modules\n"
+                "    import FreeCAD as App\n"
+                "    import openskp\n"
+                f"    reopened = App.openDocument({legacy_fcstd!r})\n"
+                "    assert 'freecad.openskp_importer.view_providers' not in sys.modules\n"
+                "    assert 'pivy' not in sys.modules\n"
+                "    from freecad.openskp_importer import exporter, textures\n"
+                "    fps = [o for o in reopened.Objects if o.TypeId == 'Part::FeaturePython']\n"
+                "    stores = [o for o in reopened.Objects if getattr(o, 'IsSketchUpTextureStore', False)]\n"
+                "    assert len(fps) == 3 and len(stores) == 1, (len(fps), len(stores))\n"
+                "    for fp in fps:\n"
+                "        assert isinstance(fp.Proxy, textures._TexturedObjectProxy), (fp.Name, type(fp.Proxy))\n"
+                "        assert fp.SketchUpTextureStore is stores[0], fp.Name\n"
+                "        assert not fp.Shape.isNull() and len(fp.Shape.Faces) > 0, fp.Name\n"
+                "    assert isinstance(stores[0].Proxy, textures._TextureStoreProxy), type(stores[0].Proxy)\n"
+                "    mats, blobs = textures._read_store_pack(stores[0])\n"
+                "    assert len(mats) >= 2 and len(blobs) >= 2, (list(mats), list(blobs))\n"
+                f"    exporter.export(list(reopened.Objects), {rt_skp!r})\n"
+                "    App.closeDocument(reopened.Name)\n"
+                f"    rt_model = openskp.SkpFile.open({rt_skp!r}).parse()\n"
+                "    rt_tex = [m.name for m in rt_model.materials if m.texture is not None and m.texture.data]\n"
+                "    assert len(rt_tex) >= 2, rt_tex\n"
+                "    assert 'freecad.openskp_importer.view_providers' not in sys.modules\n"
+                "    assert 'pivy' not in sys.modules\n"
+                f"    open({out_json!r}, 'w').write(json.dumps({{'ok': True, 'rt_tex': rt_tex}}))\n"
+                "except BaseException:\n"
+                f"    open({out_json!r}, 'w').write(json.dumps({{'ok': False, 'err': traceback.format_exc()}}))\n"
+            )
 
-            # Re-exporting the opened v0.6.0 document preserves textured materials.
-            rt_skp = os.path.join(tmp, "v060_roundtrip.skp")
-            exporter.export(list(reopened.Objects), rt_skp)
-            rt_model = openskp.SkpFile.open(rt_skp).parse()
-            rt_tex_mats = [m for m in rt_model.materials if m.texture is not None and m.texture.data]
-            assert len(rt_tex_mats) >= 2, [m.name for m in rt_model.materials]
-        finally:
-            App.closeDocument(reopened.Name)
+        cold_env = dict(os.environ)
+        cold_env.pop("PYTHONPATH", None)
+        cold_env["FREECAD_USER_DATA"] = new_user
+        cold_proc = subprocess.run(
+            [sys.executable, open_script],
+            cwd=tmp,
+            env=cold_env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert os.path.isfile(out_json), (
+            f"cold reopen subprocess wrote no result (rc={cold_proc.returncode}):\n"
+            f"STDOUT:\n{cold_proc.stdout}\nSTDERR:\n{cold_proc.stderr}"
+        )
+        cold_res = json.loads(open(out_json, encoding="utf-8").read())
+        assert cold_res.get("ok"), cold_res
 
-    _assert_console_isolated("after opening v0.6.0 .FCStd in headless mode")
+    _assert_console_isolated("after cold v0.6.0 .FCStd test")
 
     # Finally verify lazy ViewProvider re-exports on the root importSKP shim.
     import importSKP
@@ -199,7 +244,7 @@ def check_open_v060_release_fcstd():
 
     assert vp_cls is view_providers._TexturedViewProviderProxy
     assert store_vp_cls is view_providers._TextureStoreViewProviderProxy
-    print("check_open_v060_release_fcstd: OK (v0.6.0 .FCStd opens cleanly via root importSKP proxy shim)")
+    print("check_open_v060_release_fcstd: OK (v0.6.0 .FCStd opens cold via installed Mod/OpenSKP/importSKP.py)")
 
 
 def main():
