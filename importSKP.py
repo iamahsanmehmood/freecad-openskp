@@ -216,41 +216,43 @@ def _load_openskp():
     """Imports ``openskp`` and checks its required dependencies and minimum
     version. Returns ``(module, None)`` on success or ``(None, error_message)``
     on failure so callers can report one clear error without a traceback (#62)."""
-    missing = []
-    for dep_name in ("defusedxml", "numpy"):
+    mod = sys.modules.get("openskp")
+    if mod is None:
+        missing = []
+        for dep_name in ("defusedxml", "numpy"):
+            try:
+                importlib.import_module(dep_name)
+            except ModuleNotFoundError as exc:
+                missing.append((exc.name or dep_name).split(".")[0])
+            except ImportError as exc:
+                return None, (
+                    f"OpenSKP Import-Export failed to import required package '{dep_name}' "
+                    f"({exc}). Reinstall it via FreeCAD's Addon Manager or pip."
+                )
+
+        if missing:
+            if "openskp" in sys.modules:
+                if sys.modules["openskp"] is None:
+                    missing.insert(0, "openskp")
+            else:
+                try:
+                    if importlib.util.find_spec("openskp") is None:
+                        missing.insert(0, "openskp")
+                except (ImportError, ValueError):
+                    missing.insert(0, "openskp")
+            return None, _format_missing_dependencies_message(missing)
+
         try:
-            importlib.import_module(dep_name)
+            mod = importlib.import_module("openskp")
         except ModuleNotFoundError as exc:
-            missing.append((exc.name or dep_name).split(".")[0])
+            pkg = (exc.name or "openskp").split(".")[0]
+            return None, _format_missing_dependencies_message([pkg])
         except ImportError as exc:
             return None, (
-                f"OpenSKP Import-Export failed to import required package '{dep_name}' "
-                f"({exc}). Reinstall it via FreeCAD's Addon Manager or pip."
+                f"OpenSKP Import-Export failed to import 'openskp' ({exc}). "
+                "Reinstall it via FreeCAD's Addon Manager or run: "
+                f'pip install "openskp>={MIN_OPENSKP_VERSION_STR}".'
             )
-
-    if missing:
-        if "openskp" in sys.modules:
-            if sys.modules["openskp"] is None:
-                missing.insert(0, "openskp")
-        else:
-            try:
-                if importlib.util.find_spec("openskp") is None:
-                    missing.insert(0, "openskp")
-            except (ImportError, ValueError):
-                missing.insert(0, "openskp")
-        return None, _format_missing_dependencies_message(missing)
-
-    try:
-        mod = importlib.import_module("openskp")
-    except ModuleNotFoundError as exc:
-        pkg = (exc.name or "openskp").split(".")[0]
-        return None, _format_missing_dependencies_message([pkg])
-    except ImportError as exc:
-        return None, (
-            f"OpenSKP Import-Export failed to import 'openskp' ({exc}). "
-            "Reinstall it via FreeCAD's Addon Manager or run: "
-            f'pip install "openskp>={MIN_OPENSKP_VERSION_STR}".'
-        )
 
     raw_ver = getattr(mod, "__version__", None)
     parsed = _parse_version_tuple(raw_ver)
