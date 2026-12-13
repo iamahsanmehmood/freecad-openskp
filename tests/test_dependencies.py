@@ -26,6 +26,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, REPO)
 
 import _harness  # noqa: E402
+_harness.enable_repo_package()
 
 
 def _capture_console_errors(app_mod):

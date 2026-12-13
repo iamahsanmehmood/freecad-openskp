@@ -182,6 +182,10 @@ def main():
     try:
         import FreeCAD as App
 
+        if TESTS not in sys.path:
+            sys.path.insert(0, TESTS)
+        import _harness  # noqa: E402
+        _harness.enable_repo_package()
         from freecad.openskp_importer import exporter, importer, textures, view_providers
         from _synthetic import VISIBLE_BOUNDS_IN, write_synthetic
 

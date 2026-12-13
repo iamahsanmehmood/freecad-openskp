@@ -28,6 +28,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, REPO)
 
 import _harness  # noqa: E402
+_harness.enable_repo_package()
 
 RELEASE_0_6_0_COMMIT = "fd6eba50bbe5f3ccc48b3c4bcad1c7c776ed2943"
 
