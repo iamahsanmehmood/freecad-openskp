@@ -21,17 +21,23 @@ Copy (or symlink) the cloned folder into FreeCAD's `Mod/` directory as
 `OpenSKPImporter` so FreeCAD picks it up (`Help → About → "Report an
 issue"` shows your `Mod/` path). Restart FreeCAD.
 
-The `vendor/openskp/` directory is a vendored copy of the pure-Python
-[OpenSKP](https://github.com/iamahsanmehmood/openskp) package — no
-separate `pip install` needed, and no network access required to run the
-addon or its tests. See [vendor/README.md](vendor/README.md) for the
-pinned version and why it's vendored rather than a declared dependency.
+Install the runtime dependency (`openskp>=1.8.0`, which also brings in
+`defusedxml` and `numpy`) into FreeCAD's Python environment:
+
+```bash
+pip install "openskp>=1.8.0"
+```
+
+(When installed through FreeCAD's Addon Manager, `package.xml` installs these
+dependencies automatically. On Debian/Ubuntu system FreeCAD packages, you can
+also install `sudo apt install python3-defusedxml`.)
 
 ## Running tests
 
 The FreeCAD test files run under FreeCAD's own headless interpreter:
 
 ```bash
+freecadcmd tests/test_dependencies.py
 freecadcmd tests/test_import.py
 freecadcmd tests/test_export.py
 freecadcmd tests/test_nonplanar.py

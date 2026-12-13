@@ -22,7 +22,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: squashfs-root
-          key: freecad-1.1.3-linux-x86_64-extracted-v2
+          key: freecad-1.1.3-linux-x86_64-extracted-v3
 
       - name: Download and extract FreeCAD AppImage
         if: steps.cache-freecad.outputs.cache-hit != 'true'
@@ -51,19 +51,21 @@ jobs:
       # freecadcmd runs works around that without needing a second, separate
       # python binary that may or may not exist at a guessable path.
       #
-      # The vendored openskp package needs these to even import
-      # (mapbox_earcut + numpy are eager imports in _core.py; shapely is a
-      # lazy fallback path) - not a compiled extension of this addon's own,
-      # so pip into FreeCAD's embedded interpreter is enough.
-      - name: Install openskp's runtime dependencies
+      # Install openskp>=1.8.0 and its runtime dependencies from PyPI into
+      # FreeCAD's embedded interpreter, matching what the Addon Manager installs
+      # from package.xml.
+      - name: Install openskp and runtime dependencies
         if: steps.cache-freecad.outputs.cache-hit != 'true'
         run: |
           cat > _pip_install.py <<'PYEOF'
           from pip._internal.cli.main import main as _pip_main
-          raise SystemExit(_pip_main(["install", "--quiet", "mapbox_earcut", "shapely", "numpy"]))
+          raise SystemExit(_pip_main(["install", "--quiet", "openskp>=1.8.0"]))
           PYEOF
           ${{ steps.locate.outputs.freecadcmd }} _pip_install.py
           rm _pip_install.py
+
+      - name: Run dependency and version check tests
+        run: ${{ steps.locate.outputs.freecadcmd }} tests/test_dependencies.py
 
       - name: Run textured materials option tests
         run: |
@@ -129,7 +131,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: squashfs-root
-          key: freecad-1.1.3-linux-x86_64-extracted-v2
+          key: freecad-1.1.3-linux-x86_64-extracted-v3
 
       - name: Download and extract FreeCAD AppImage
         if: steps.cache-freecad.outputs.cache-hit != 'true'
@@ -139,13 +141,13 @@ jobs:
           ./freecad.AppImage --appimage-extract >/dev/null
           rm freecad.AppImage
 
-      - name: Install openskp's runtime dependencies
+      - name: Install openskp and runtime dependencies
         if: steps.cache-freecad.outputs.cache-hit != 'true'
         run: |
           FREECADCMD=$(find squashfs-root -type f -name 'freecadcmd' | head -1)
           cat > _pip_install.py <<'PYEOF'
           from pip._internal.cli.main import main as _pip_main
-          raise SystemExit(_pip_main(["install", "--quiet", "mapbox_earcut", "shapely", "numpy"]))
+          raise SystemExit(_pip_main(["install", "--quiet", "openskp>=1.8.0"]))
           PYEOF
           "$FREECADCMD" _pip_install.py
           rm _pip_install.py
@@ -204,7 +206,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: squashfs-root
-          key: freecad-1.1.4-linux-x86_64-extracted-v1
+          key: freecad-1.1.4-linux-x86_64-extracted-v2
 
       - name: Download and extract FreeCAD AppImage
         if: steps.cache-freecad.outputs.cache-hit != 'true'
@@ -224,12 +226,12 @@ jobs:
           fi
           echo "freecadcmd=$FREECADCMD" >> "$GITHUB_OUTPUT"
 
-      - name: Install openskp's runtime dependencies
+      - name: Install openskp and runtime dependencies
         if: steps.cache-freecad.outputs.cache-hit != 'true'
         run: |
           cat > _pip_install.py <<'PYEOF'
           from pip._internal.cli.main import main as _pip_main
-          raise SystemExit(_pip_main(["install", "--quiet", "mapbox_earcut", "shapely", "numpy"]))
+          raise SystemExit(_pip_main(["install", "--quiet", "openskp>=1.8.0"]))
           PYEOF
           ${{ steps.locate.outputs.freecadcmd }} _pip_install.py
           rm _pip_install.py

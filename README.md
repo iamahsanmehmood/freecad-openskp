@@ -7,9 +7,9 @@
 
 Native SketchUp (`.skp`) import **and export** for FreeCAD — built on
 [OpenSKP](https://github.com/iamahsanmehmood/openskp), an MIT-licensed,
-from-scratch `.skp` reader/writer. No Trimble SDK, no SketchUp
-installation, no compiled extension required — pure Python, vendored directly
-into this addon.
+from-scratch `.skp` reader/writer. No Trimble SDK and no SketchUp
+installation required — installs `openskp` from PyPI automatically via
+FreeCAD's Addon Manager.
 
 ![The same garden studio model in SketchUp 2025 and in FreeCAD 26.3 after importing it with this add-on](docs/images/import.png)
 
@@ -377,24 +377,57 @@ just a slower constant.
 
 ## Installation
 
-Not yet published on FreeCAD's Addon Manager. Two ways to install manually:
+### FreeCAD Addon Manager (recommended)
 
-**Download (no git required)**: grab the zip from the
-[latest release](https://github.com/iamahsanmehmood/freecad-openskp/releases/latest),
-extract it, and copy the resulting `OpenSKPImporter` folder into FreeCAD's
-`Mod/` directory.
+Install **OpenSKP Import-Export** from **Tools → Addon Manager** (once listed
+on the official FreeCAD Addon Index). The Addon Manager reads `package.xml`
+and automatically installs the required Python dependencies
+(`openskp>=1.8.0`, `defusedxml`, and `numpy`) into FreeCAD's Python
+environment.
 
-**Git clone (to track updates)**:
+### Manual installation
 
-```bash
-git clone https://github.com/iamahsanmehmood/freecad-openskp.git
-```
+If you install manually instead of using the Addon Manager, copy the add-on
+folder into FreeCAD's `Mod/` directory **and** install its Python dependencies
+into FreeCAD's Python environment:
 
-Copy (or symlink) the cloned folder into FreeCAD's `Mod/` directory.
+1. **Get the add-on files** (either option):
+   - **Download (no git required)**: grab the zip from the
+     [latest release](https://github.com/iamahsanmehmood/freecad-openskp/releases/latest),
+     extract it, and copy the resulting `OpenSKPImporter` folder into FreeCAD's
+     `Mod/` directory.
+   - **Git clone (to track updates)**:
+     ```bash
+     git clone https://github.com/iamahsanmehmood/freecad-openskp.git
+     ```
+     Copy (or symlink) the cloned folder into FreeCAD's `Mod/` directory.
 
-Either way, `Help → About → "Report an issue"` shows your `Mod/` path if
-unsure. Restart FreeCAD, then **File → Open** or **File → Import** a `.skp`
-file.
+   `Help → About → "Report an issue"` shows your `Mod/` path if unsure.
+
+2. **Install Python dependencies into FreeCAD's Python**:
+   - Standard FreeCAD builds (AppImage, macOS bundle, Windows installer, conda):
+     run `pip` using FreeCAD's own Python executable (or from FreeCAD's
+     built-in Python console):
+     ```bash
+     pip install "openskp>=1.8.0"
+     ```
+     (`openskp` pulls in `defusedxml` and `numpy` automatically.)
+   - **Debian / Ubuntu system FreeCAD packages** (e.g. `apt install freecad`,
+     which uses the system Python and does not preinstall `defusedxml` — see
+     [#62](https://github.com/iamahsanmehmood/freecad-openskp/issues/62)):
+     install `python3-defusedxml` from APT and install `openskp>=1.8.0` into
+     FreeCAD's Python environment:
+     ```bash
+     sudo apt install python3-defusedxml
+     pip install "openskp>=1.8.0"
+     ```
+     (Use FreeCAD's Addon Manager or a virtual environment if your Debian/Ubuntu
+     system Python enforces PEP 668 `--break-system-packages`.)
+
+Restart FreeCAD, then **File → Open** or **File → Import** a `.skp` file. If a
+required Python dependency is missing or `openskp` is older than `1.8.0`, the
+add-on prints one clear installation/upgrade message in the Report View instead
+of failing with a traceback.
 
 ## Verification status, stated plainly
 
