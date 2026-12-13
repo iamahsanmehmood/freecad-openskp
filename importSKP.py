@@ -21,9 +21,8 @@ native unit is millimetres, so every point is scaled by 25.4 once, at
 the point where local-space faces are first built. SketchUp's own
 instance-placement matrix is a flat 13-element [row-major 3x3
 rotation/scale (9) + translation (3) + trailing scale scalar (1)] form
-- verified directly against openskp's own transform_point/
-multiply_matrices in _core.py (the Instance.matrix docstring itself was
-fixed to match, openskp#320). Only the translation component needs the
+(see openskp#320; converted to/from 16-element column-major 4x4 matrices
+when calling openskp.transforms). Only the translation component needs the
 inches->mm scale factor applied when converting to a FreeCAD.Matrix; the
 3x3 rotation/scale part is a dimensionless ratio, unaffected by units.
 
@@ -100,6 +99,8 @@ production file (see tests/test_export.py and the README).
 """
 from __future__ import annotations
 
+import importlib
+import importlib.metadata
 import importlib.util
 import logging
 import math
@@ -121,32 +122,229 @@ INCH_TO_MM = 25.4
 IDENTITY_13 = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
 
 
-def _load_vendored_openskp():
-    """Registers the vendored openskp package (pure Python, no compiled
-    wheel - lets this addon work standalone without asking users to
-    separately `pip install openskp` into FreeCAD's own embedded
-    interpreter) directly into sys.modules, instead of prepending its
-    directory to sys.path - the latter is flagged practice for legacy
-    (non-namespaced) FreeCAD addons, since it leaks into every other
-    module's import resolution for the rest of the session, not just
-    this one's. Registering by spec keeps openskp's own internal
-    relative imports (e.g. `from .create import ...`) working exactly
-    as they would under a normal sys.path-based import."""
-    if "openskp" in sys.modules:
-        return sys.modules["openskp"]
-    vendor_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendor")
-    spec = importlib.util.spec_from_file_location(
-        "openskp",
-        os.path.join(vendor_dir, "openskp", "__init__.py"),
-        submodule_search_locations=[os.path.join(vendor_dir, "openskp")],
+MIN_OPENSKP_VERSION = (1, 8, 0)
+MIN_OPENSKP_VERSION_STR = ".".join(str(part) for part in MIN_OPENSKP_VERSION)
+_OPENSKP_LOAD_ERROR = None
+_REPORTED_OPENSKP_ERROR_AT_IMPORT = False
+
+
+def _parse_version_tuple(version_str):
+    """Parses leading integer components from a PEP 440 version string
+    (e.g. ``'1.8.0'`` -> ``(1, 8, 0)``). Returns ``None`` when empty,
+    ``'0.0.0+unknown'``, or unparseable."""
+    if not isinstance(version_str, str):
+        return None
+    text = version_str.strip()
+    if not text or text == "0.0.0+unknown":
+        return None
+    match = re.match(r"^(\d+(?:\.\d+)*)", text)
+    if not match:
+        return None
+    parts = tuple(int(p) for p in match.group(1).split("."))
+    while len(parts) < len(MIN_OPENSKP_VERSION):
+        parts += (0,)
+    return parts
+
+
+def _format_missing_dependencies_message(missing_pkgs):
+    """Builds a single user-facing install message for missing Python packages (#62)."""
+    ordered = []
+    for pkg in missing_pkgs:
+        if pkg and pkg not in ordered:
+            ordered.append(pkg)
+    if not ordered:
+        ordered = ["openskp"]
+
+    if ordered == ["defusedxml"]:
+        return (
+            "OpenSKP Import-Export requires the 'defusedxml' Python package, which is "
+            "not installed in FreeCAD's Python environment. Install this add-on via "
+            "FreeCAD's Addon Manager so dependencies are installed automatically, or "
+            "install it manually with: pip install defusedxml "
+            "(on Debian/Ubuntu system FreeCAD packages: sudo apt install python3-defusedxml)."
+        )
+    if ordered == ["openskp"]:
+        return (
+            f"OpenSKP Import-Export requires the 'openskp' Python package "
+            f"(version >= {MIN_OPENSKP_VERSION_STR}), which is not installed in "
+            "FreeCAD's Python environment. Install this add-on via FreeCAD's Addon "
+            "Manager so dependencies are installed automatically, or install it manually "
+            f'into FreeCAD\'s Python with: pip install "openskp>={MIN_OPENSKP_VERSION_STR}".'
+        )
+    if ordered == ["numpy"]:
+        return (
+            "OpenSKP Import-Export requires the 'numpy' Python package, which is "
+            "not installed in FreeCAD's Python environment. Install this add-on via "
+            "FreeCAD's Addon Manager so dependencies are installed automatically, or "
+            "install it manually with: pip install numpy "
+            "(on Debian/Ubuntu system FreeCAD packages: sudo apt install python3-numpy)."
+        )
+
+    labels = [
+        f"openskp>={MIN_OPENSKP_VERSION_STR}" if pkg == "openskp" else pkg
+        for pkg in ordered
+    ]
+    pip_pkgs = [
+        f'"openskp>={MIN_OPENSKP_VERSION_STR}"' if pkg == "openskp" else pkg
+        for pkg in ordered
+    ]
+    apt_hint = ""
+    if "defusedxml" in ordered:
+        apt_hint = " (on Debian/Ubuntu system FreeCAD packages: sudo apt install python3-defusedxml)"
+    return (
+        f"OpenSKP Import-Export is missing required Python package(s) ({', '.join(labels)}) "
+        "in FreeCAD's Python environment. Install this add-on via FreeCAD's Addon Manager "
+        "so dependencies are installed automatically, or install them manually into "
+        f"FreeCAD's Python with: pip install {' '.join(pip_pkgs)}{apt_hint}."
     )
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["openskp"] = module
-    spec.loader.exec_module(module)
-    return module
 
 
-openskp = _load_vendored_openskp()
+def _format_old_openskp_message(found_version):
+    """Builds a single user-facing upgrade message when openskp is too old."""
+    if found_version and found_version != "0.0.0+unknown":
+        found_desc = f"version {found_version} is installed"
+    else:
+        found_desc = "the installed openskp version could not be determined"
+    return (
+        f"OpenSKP Import-Export requires openskp>={MIN_OPENSKP_VERSION_STR}, "
+        f"but {found_desc}. Upgrade it via FreeCAD's Addon Manager or run: "
+        f'pip install --upgrade "openskp>={MIN_OPENSKP_VERSION_STR}".'
+    )
+
+
+def _load_openskp():
+    """Imports ``openskp`` and checks its required dependencies and minimum
+    version. Returns ``(module, None)`` on success or ``(None, error_message)``
+    on failure so callers can report one clear error without a traceback (#62)."""
+    missing = []
+    for dep_name in ("defusedxml", "numpy"):
+        try:
+            importlib.import_module(dep_name)
+        except ModuleNotFoundError as exc:
+            missing.append((exc.name or dep_name).split(".")[0])
+        except ImportError as exc:
+            return None, (
+                f"OpenSKP Import-Export failed to import required package '{dep_name}' "
+                f"({exc}). Reinstall it via FreeCAD's Addon Manager or pip."
+            )
+
+    if missing:
+        if "openskp" in sys.modules:
+            if sys.modules["openskp"] is None:
+                missing.insert(0, "openskp")
+        else:
+            try:
+                if importlib.util.find_spec("openskp") is None:
+                    missing.insert(0, "openskp")
+            except (ImportError, ValueError):
+                missing.insert(0, "openskp")
+        return None, _format_missing_dependencies_message(missing)
+
+    try:
+        mod = importlib.import_module("openskp")
+    except ModuleNotFoundError as exc:
+        pkg = (exc.name or "openskp").split(".")[0]
+        return None, _format_missing_dependencies_message([pkg])
+    except ImportError as exc:
+        return None, (
+            f"OpenSKP Import-Export failed to import 'openskp' ({exc}). "
+            "Reinstall it via FreeCAD's Addon Manager or run: "
+            f'pip install "openskp>={MIN_OPENSKP_VERSION_STR}".'
+        )
+
+    raw_ver = getattr(mod, "__version__", None)
+    parsed = _parse_version_tuple(raw_ver)
+    if parsed is None:
+        try:
+            meta_ver = importlib.metadata.version("openskp")
+        except importlib.metadata.PackageNotFoundError:
+            meta_ver = None
+        if meta_ver:
+            raw_ver = meta_ver
+            parsed = _parse_version_tuple(meta_ver)
+
+    if parsed is None or parsed < MIN_OPENSKP_VERSION:
+        return None, _format_old_openskp_message(raw_ver)
+
+    return mod, None
+
+
+def _require_openskp():
+    """Returns the validated ``openskp`` module or raises ``ImportError`` with
+    one clear installation/upgrade message."""
+    global openskp, _OPENSKP_LOAD_ERROR
+    mod, err = _load_openskp()
+    openskp = mod
+    _OPENSKP_LOAD_ERROR = err
+    if err is not None:
+        raise ImportError(err)
+    return mod
+
+
+def _ensure_openskp_for_command():
+    """Validates ``openskp`` for FreeCAD's File > Open / Import / Export entry
+    points, printing one clear message via ``App.Console.PrintError`` and
+    returning ``None`` instead of raising a traceback (#62)."""
+    global _REPORTED_OPENSKP_ERROR_AT_IMPORT
+    prev_err = _OPENSKP_LOAD_ERROR
+    try:
+        mod = _require_openskp()
+        _REPORTED_OPENSKP_ERROR_AT_IMPORT = False
+        return mod
+    except ImportError as exc:
+        msg = str(exc)
+        if _REPORTED_OPENSKP_ERROR_AT_IMPORT and msg == prev_err:
+            # Already reported once when FreeCAD imported this module right
+            # before invoking open()/insert()/export(); clear the flag so a
+            # repeat invocation in the same session still reports the error.
+            _REPORTED_OPENSKP_ERROR_AT_IMPORT = False
+        else:
+            App.Console.PrintError(f"openskp: {msg}\n")
+        return None
+
+
+openskp, _OPENSKP_LOAD_ERROR = _load_openskp()
+if _OPENSKP_LOAD_ERROR is not None:
+    App.Console.PrintError(f"openskp: {_OPENSKP_LOAD_ERROR}\n")
+    _REPORTED_OPENSKP_ERROR_AT_IMPORT = True
+
+
+def _m13_to_m16(m13):
+    """Converts a 13-element row-major SketchUp instance matrix (with trailing
+    scale factor at index 12) into the 16-element column-major 4x4 matrix
+    accepted by public ``openskp.transforms``."""
+    s = m13[12] if len(m13) > 12 else 1.0
+    m = [v * s for v in m13[:12]] if s != 1.0 else m13[:12]
+    return [
+        m[0], m[3], m[6], 0.0,
+        m[1], m[4], m[7], 0.0,
+        m[2], m[5], m[8], 0.0,
+        m[9], m[10], m[11], 1.0,
+    ]
+
+
+def _m16_to_m13(m16):
+    """Converts a 16-element column-major 4x4 affine matrix returned by
+    ``openskp.transforms`` back to the 13-element row-major instance format."""
+    return [
+        m16[0], m16[4], m16[8],
+        m16[1], m16[5], m16[9],
+        m16[2], m16[6], m16[10],
+        m16[12], m16[13], m16[14],
+        1.0,
+    ]
+
+
+def _multiply_m13(parent, child):
+    """Composes two 13-element SketchUp instance matrices using public
+    ``openskp.transforms.multiply_matrices``."""
+    from openskp.transforms import multiply_matrices
+
+    if not parent:
+        return _m16_to_m13(_m13_to_m16(child)) if child else child
+    if not child:
+        return _m16_to_m13(_m13_to_m16(parent))
+    return _m16_to_m13(multiply_matrices(_m13_to_m16(parent), _m13_to_m16(child)))
 
 
 def _to_freecad_matrix(m13):
@@ -1777,7 +1975,7 @@ def _build_own_geometry(
     (wires and arcs add no colour, since DiffuseColor is indexed by
     Shape.Faces). Shared by the merged import (_get_local_shape) and the
     component hierarchy (_HierarchyImport)."""
-    import openskp
+    openskp_mod = _require_openskp()
 
     tex_ctx = stats.get("_tex_ctx") if out_face_uvs is not None else None
     layer_id_to_name = stats.get("_layer_id_to_name") or {}
@@ -1931,7 +2129,7 @@ def _build_own_geometry(
     # FreeCAD's compounds hold mixed face/wire content natively. No color
     # entry - DiffuseColor is indexed by Shape.Faces, which a wire never
     # contributes to.
-    for edge_ids, vertex_ids, closed in openskp.loose_edge_runs(definition):
+    for edge_ids, vertex_ids, closed in openskp_mod.loose_edge_runs(definition):
         stats["edge_runs_built"] += 1
         pts = []
         complete = True
@@ -2928,6 +3126,34 @@ def _extract_face_projections(filepath, model):
     return {}
 
 
+def _describe_image_format(data, filename=""):
+    """Returns a short format name for unreadable texture bytes (from header
+    magic bytes, falling back to the filename extension)."""
+    head = data[:16]
+    if head[:4] in (b"II*\x00", b"MM\x00*"):
+        return "TIFF"
+    if head[:2] == b"BM":
+        return "BMP"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "GIF"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "WebP"
+    if head[:4] == b"8BPS":
+        return "PSD"
+    if head[:4] == b"DDS ":
+        return "DDS"
+    if head[:8] == b"\x00\x00\x00\x0cjP  ":
+        return "JPEG 2000"
+    if b"TRUEVISION-XFILE" in data[-26:]:
+        return "TGA"
+    ext = (
+        filename.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[-1]
+        if "." in filename
+        else ""
+    )
+    return ext.upper() if 0 < len(ext) <= 5 else "an unrecognized format"
+
+
 def _prepare_model_textures(model, filepath, stats, doc=None):
     """Validates and deduplicates all textured materials referenced in ``model``
     once per import (`textures=True`, #30). Any unreadable or corrupt texture is
@@ -2935,7 +3161,6 @@ def _prepare_model_textures(model, filepath, stats, doc=None):
     the import; affected faces fall back to solid ``DiffuseColor``."""
     import hashlib
     import json
-    from openskp.scene import _describe_image_format
 
     doc_uid = _doc_uid(doc)
     used_mat_ids = set()
@@ -5250,11 +5475,11 @@ def _extract_model_annotations(model, skp_parsed, filepath=None, stats=None):
 
 
 def _transform_inch_point(pt, m13):
-    if m13 is None:
+    if m13 is None or len(m13) < 12:
         return (float(pt[0]), float(pt[1]), float(pt[2]))
-    from openskp._core import transform_point
+    from openskp.transforms import transform_point
 
-    return transform_point(pt, m13)
+    return transform_point(_m13_to_m16(m13), float(pt[0]), float(pt[1]), float(pt[2]))
 
 
 def _transform_inch_vec(vec, m13):
@@ -5653,8 +5878,6 @@ def _collect_world_annotations(
     annotations and capping at ``_MAX_IMPORTED_ANNOTATIONS`` (#29). Below a
     placement hidden in SketchUp (or with ``hidden``) the key is
     ``_hidden_bucket(tag)``."""
-    from openskp._core import multiply_matrices
-
     if defs_with_annots is None:
         defs_with_annots = _build_subtree_has_annots(model, annots_by_def)
     if counter is None:
@@ -5697,7 +5920,7 @@ def _collect_world_annotations(
                 stats["annotations_capped"] = stats.get("annotations_capped", 0) + 1
             break
         child_layer = inst.layer or layer_name or "Layer0"
-        child_m = multiply_matrices(world_m13, inst.matrix) if world_m13 is not None else list(inst.matrix)
+        child_m = _multiply_m13(world_m13, inst.matrix) if world_m13 is not None else list(inst.matrix)
         _collect_world_annotations(
             child, model, annots_by_def, child_m, child_layer, buckets, next_visiting, defs_with_annots, counter, stats,
             hidden=hidden or bool(inst.hidden),
@@ -6533,9 +6756,9 @@ def import_skp(
     under headless freecadcmd (the colours are in ``last_import_stats``
     either way).
     """
-    import openskp
-
     global last_import_stats
+
+    openskp_mod = _require_openskp()
 
     if doc is None:
         doc = App.ActiveDocument or App.newDocument("SketchUpImport")
@@ -6554,7 +6777,7 @@ def import_skp(
           "(can take a while for a large file - this is real work, not a hang)...")
     t0 = time.time()
     with _capture_library_warnings() as library_warnings:
-        skp = openskp.SkpFile.open(filepath)
+        skp = openskp_mod.SkpFile.open(filepath)
         model = skp.parse()
     unread_root_entities = _reconcile_partial_read_warnings(model, filepath, library_warnings)
     for message in library_warnings:
@@ -6962,6 +7185,8 @@ def _import_merged(doc, model, stats, progress, annotations=False, skp_parsed=No
 
 def open(filename):  # noqa: A001 - FreeCAD's own import-module contract
     """Called by FreeCAD when opening a .skp file directly (File > Open)."""
+    if _ensure_openskp_for_command() is None:
+        return None
     docname = os.path.splitext(os.path.basename(filename))[0]
     doc = App.newDocument(docname)
     doc.Label = docname
@@ -6971,6 +7196,8 @@ def open(filename):  # noqa: A001 - FreeCAD's own import-module contract
 def insert(filename, docname):
     """Called by FreeCAD when importing a .skp file into an existing
     document (File > Import)."""
+    if _ensure_openskp_for_command() is None:
+        return None
     try:
         doc = App.getDocument(docname)
     except NameError:
@@ -8129,11 +8356,13 @@ def export(exportList, filename):
     when unchanged (in both headless and GUI sessions) and export
     ``Color_RRGGBB`` materials for faces recoloured or created in FreeCAD.
     """
-    from openskp import create
-
     global last_export_stats
 
-    builder = create()
+    openskp_mod = _ensure_openskp_for_command()
+    if openskp_mod is None:
+        return None
+
+    builder = openskp_mod.create()
     stats = {
         "faces_written": 0, "faces_skipped": 0, "objects_skipped": 0,
         "definitions_written": 0, "instances_written": 0,

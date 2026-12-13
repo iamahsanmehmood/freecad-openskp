@@ -61,8 +61,8 @@ def check_manifest_and_layout(addon_dir: str) -> None:
     assert lic_file and os.path.isfile(os.path.join(addon_dir, lic_file)), (
         f"missing license file {lic_file!r}"
     )
-    assert os.path.isfile(os.path.join(addon_dir, "vendor", "openskp", "LICENSE")), (
-        "vendored openskp copy must preserve upstream LICENSE"
+    assert not os.path.exists(os.path.join(addon_dir, "vendor")), (
+        "addon must depend on PyPI openskp rather than vendoring vendor/"
     )
 
     urls = {u.attrib.get("type"): u for u in root.findall(f"{{{_MANIFEST_NS}}}url")}
@@ -87,13 +87,17 @@ def check_manifest_and_layout(addon_dir: str) -> None:
     assert find_one("freecadmin").text.strip() == "1.1.0"
     assert re.match(r"^3\.\d+", find_one("pythonmin").text.strip())
 
-    deps = {
-        (d.attrib.get("type", "automatic"), (d.text or "").strip()): d.attrib.get("optional", "false")
+    dep_elements = {
+        (d.attrib.get("type", "automatic"), (d.text or "").strip()): d
         for d in root.findall(f"{{{_MANIFEST_NS}}}depend")
     }
-    assert ("internal", "part") in deps, f"missing internal part dependency: {deps}"
-    assert ("python", "defusedxml") in deps, f"missing defusedxml dependency: {deps}"
-    assert ("python", "numpy") in deps, f"missing numpy dependency: {deps}"
+    assert ("internal", "part") in dep_elements, f"missing internal part dependency: {dep_elements}"
+    assert ("python", "openskp") in dep_elements, f"missing openskp dependency: {dep_elements}"
+    assert dep_elements[("python", "openskp")].attrib.get("version_gte") == "1.8.0", (
+        f"expected openskp version_gte='1.8.0', got {dep_elements[('python', 'openskp')].attrib!r}"
+    )
+    assert ("python", "defusedxml") in dep_elements, f"missing defusedxml dependency: {dep_elements}"
+    assert ("python", "numpy") in dep_elements, f"missing numpy dependency: {dep_elements}"
 
     content = root.find(f"{{{_MANIFEST_NS}}}content")
     assert content is not None, "missing <content> element"
@@ -154,6 +158,11 @@ def main():
         f"importSKP comes from {importSKP.__file__!r}, not from the installed add-on {installed!r}"
     )
     assert callable(importSKP.open) and callable(importSKP.export)
+    assert importSKP.openskp is not None, "openskp failed to load from the Python environment"
+    openskp_file = os.path.abspath(getattr(importSKP.openskp, "__file__", "") or "")
+    assert openskp_file and not openskp_file.startswith(os.path.abspath(addon_dir) + os.sep), (
+        f"openskp should be imported from site-packages, not the addon directory: {openskp_file!r}"
+    )
     print("registration: .skp import and export registered at startup by the installed add-on - OK")
 
 

@@ -1,0 +1,323 @@
+"""Run with FreeCAD's headless interpreter:
+
+    freecadcmd tests/test_dependencies.py
+
+Checks external PyPI ``openskp`` dependency handling (no ``vendor/`` copy):
+- ``openskp`` is imported from the Python environment (not inside this repo)
+- ``openskp`` still imports and parses all fixtures without ``mapbox_earcut`` (#3)
+- missing ``openskp``, missing ``defusedxml`` (#62), or outdated ``openskp``
+  (< 1.8.0) prints one clear message in FreeCAD's Report View with no traceback
+  and creates no stray document in ``open()`` / ``insert()`` / ``export()``
+- public ``openskp.transforms`` wrappers match ``openskp._core`` matrix/point
+  helpers across rotations, non-uniform scale, shear, mirroring, and scale term
+- local ``_describe_image_format`` identifies all supported image headers
+"""
+import glob
+import importlib
+import importlib.metadata
+import os
+import sys
+import tempfile
+import types
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+sys.path.insert(0, REPO)
+
+import _harness  # noqa: E402
+
+
+def _capture_console_errors(app_mod):
+    """Temporarily captures ``App.Console.PrintError`` messages."""
+    captured = []
+    orig_print_error = app_mod.Console.PrintError
+
+    def _fake_print_error(msg):
+        captured.append(str(msg))
+
+    app_mod.Console.PrintError = _fake_print_error
+    return captured, orig_print_error
+
+
+def check_no_vendor_and_installed_openskp():
+    import importSKP
+
+    assert not os.path.exists(os.path.join(REPO, "vendor")), (
+        "vendor/ directory must be removed now that openskp is a PyPI dependency"
+    )
+    assert importSKP.openskp is not None, "openskp failed to import"
+    assert importSKP._OPENSKP_LOAD_ERROR is None, importSKP._OPENSKP_LOAD_ERROR
+    openskp_file = os.path.abspath(getattr(importSKP.openskp, "__file__", "") or "")
+    assert openskp_file and not openskp_file.startswith(os.path.abspath(REPO) + os.sep), (
+        f"openskp should be loaded from site-packages, not {openskp_file!r}"
+    )
+    ver = importSKP._parse_version_tuple(getattr(importSKP.openskp, "__version__", ""))
+    assert ver is not None and ver >= importSKP.MIN_OPENSKP_VERSION, (
+        f"expected openskp>={importSKP.MIN_OPENSKP_VERSION_STR}, got {ver!r}"
+    )
+    print(f"check_no_vendor_and_installed_openskp: OK (openskp {importSKP.openskp.__version__})")
+
+
+def check_parses_without_earcut():
+    """Regression test for freecad-openskp#3 using the installed openskp."""
+    saved = {
+        k: v
+        for k, v in sys.modules.items()
+        if k == "openskp"
+        or k.startswith("openskp.")
+        or k == "mapbox_earcut"
+        or k.startswith("mapbox_earcut.")
+    }
+    try:
+        for k in list(saved):
+            sys.modules.pop(k, None)
+        sys.modules["mapbox_earcut"] = None
+
+        import openskp
+
+        assert openskp._core.mapbox_earcut is None, "mapbox_earcut should be unavailable"
+        fixtures = sorted(glob.glob(os.path.join(HERE, "fixtures", "*.skp")))
+        assert fixtures, "no fixtures found"
+        for path in fixtures:
+            model = openskp.SkpFile.open(path).parse()
+            for definition in list(model.definitions.values()) + [model.root]:
+                list(openskp.loose_edge_runs(definition))
+        print(f"check_parses_without_earcut: OK ({len(fixtures)} fixtures parsed without mapbox_earcut)")
+    finally:
+        for k in list(sys.modules):
+            if (
+                k == "openskp"
+                or k.startswith("openskp.")
+                or k == "mapbox_earcut"
+                or k.startswith("mapbox_earcut.")
+            ):
+                sys.modules.pop(k, None)
+        sys.modules.update(saved)
+
+
+def check_missing_dependency_and_version_errors():
+    import FreeCAD as App
+    import importSKP
+
+    fixture = os.path.join(HERE, "fixtures", "SU_File.skp")
+    assert os.path.isfile(fixture), f"missing fixture {fixture}"
+    docs_before = set(App.listDocuments().keys())
+
+    # 1. Missing openskp: import prints ONE clear error, open/insert/export return
+    #    None without traceback or new documents, import_skp raises ImportError.
+    saved_openskp = {
+        k: v for k, v in sys.modules.items() if k == "openskp" or k.startswith("openskp.")
+    }
+    captured, orig_err = _capture_console_errors(App)
+    try:
+        for k in list(saved_openskp):
+            sys.modules.pop(k, None)
+        sys.modules["openskp"] = None
+
+        importlib.reload(importSKP)
+        assert importSKP.openskp is None
+        assert len(captured) == 1, f"expected 1 import error, got {captured!r}"
+        assert "openskp" in captured[0] and "1.8.0" in captured[0], captured[0]
+        assert "Addon Manager" in captured[0] and "pip install" in captured[0], captured[0]
+
+        # First open() right after import must not duplicate the error or create a doc.
+        assert importSKP.open(fixture) is None
+        assert len(captured) == 1, f"open() right after import duplicated error: {captured!r}"
+        assert set(App.listDocuments().keys()) == docs_before
+
+        # Second open() in the same session must report the error again.
+        assert importSKP.open(fixture) is None
+        assert len(captured) == 2, f"repeat open() should report error: {captured!r}"
+        assert set(App.listDocuments().keys()) == docs_before
+
+        # insert() into a non-existent doc must return None without creating it.
+        assert importSKP.insert(fixture, "NeverCreatedMissingDepDoc") is None
+        assert len(captured) == 3, captured
+        assert set(App.listDocuments().keys()) == docs_before
+
+        # export() must return None and not write a file.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_path = os.path.join(tmpdir, "should_not_exist.skp")
+            assert importSKP.export([], out_path) is None
+            assert not os.path.exists(out_path)
+            assert len(captured) == 4, captured
+
+        # Direct Python API import_skp() must raise ImportError and not create a doc.
+        raised = None
+        try:
+            importSKP.import_skp(fixture, doc=None)
+        except ImportError as exc:
+            raised = str(exc)
+        assert raised is not None and "openskp" in raised and "1.8.0" in raised, raised
+        assert set(App.listDocuments().keys()) == docs_before
+    finally:
+        App.Console.PrintError = orig_err
+        for k in list(sys.modules):
+            if k == "openskp" or k.startswith("openskp."):
+                sys.modules.pop(k, None)
+        sys.modules.update(saved_openskp)
+        importlib.reload(importSKP)
+
+    # 2. Missing defusedxml (#62): prints ONE clear error mentioning python3-defusedxml.
+    saved_deps = {
+        k: v
+        for k, v in sys.modules.items()
+        if k == "defusedxml"
+        or k.startswith("defusedxml.")
+        or k == "openskp"
+        or k.startswith("openskp.")
+    }
+    captured, orig_err = _capture_console_errors(App)
+    try:
+        for k in list(saved_deps):
+            sys.modules.pop(k, None)
+        sys.modules["defusedxml"] = None
+
+        importlib.reload(importSKP)
+        assert importSKP.openskp is None
+        assert len(captured) == 1, f"expected 1 defusedxml error, got {captured!r}"
+        assert "defusedxml" in captured[0], captured[0]
+        assert "python3-defusedxml" in captured[0], captured[0]
+        assert "Addon Manager" in captured[0], captured[0]
+        assert importSKP.open(fixture) is None
+        assert len(captured) == 1, captured
+        assert set(App.listDocuments().keys()) == docs_before
+
+        # Both openskp and defusedxml missing -> single combined message.
+        sys.modules["openskp"] = None
+        mod, err = importSKP._load_openskp()
+        assert mod is None and err is not None
+        assert "openskp>=1.8.0" in err and "defusedxml" in err and "python3-defusedxml" in err, err
+    finally:
+        App.Console.PrintError = orig_err
+        for k in list(sys.modules):
+            if (
+                k == "defusedxml"
+                or k.startswith("defusedxml.")
+                or k == "openskp"
+                or k.startswith("openskp.")
+            ):
+                sys.modules.pop(k, None)
+        sys.modules.update(saved_deps)
+        importlib.reload(importSKP)
+
+    # 3. Outdated openskp (1.7.0 < 1.8.0): prints ONE clear upgrade error.
+    saved_openskp = {
+        k: v for k, v in sys.modules.items() if k == "openskp" or k.startswith("openskp.")
+    }
+    captured, orig_err = _capture_console_errors(App)
+    try:
+        for k in list(saved_openskp):
+            sys.modules.pop(k, None)
+        fake_old = types.ModuleType("openskp")
+        fake_old.__version__ = "1.7.0"
+        sys.modules["openskp"] = fake_old
+
+        importlib.reload(importSKP)
+        assert importSKP.openskp is None
+        assert len(captured) == 1, f"expected 1 version error, got {captured!r}"
+        assert "1.7.0" in captured[0] and "1.8.0" in captured[0], captured[0]
+        assert "pip install --upgrade" in captured[0], captured[0]
+
+        raised = None
+        try:
+            importSKP.import_skp(fixture, doc=None)
+        except ImportError as exc:
+            raised = str(exc)
+        assert raised is not None and "1.7.0" in raised and "1.8.0" in raised, raised
+
+        # Unknown/unparseable version sentinel ("0.0.0+unknown") without dist metadata.
+        fake_old.__version__ = "0.0.0+unknown"
+        orig_meta_version = importlib.metadata.version
+
+        def _missing_meta(pkg_name):
+            raise importlib.metadata.PackageNotFoundError(pkg_name)
+
+        importlib.metadata.version = _missing_meta
+        try:
+            mod, err = importSKP._load_openskp()
+            assert mod is None and err is not None
+            assert "1.8.0" in err and "could not be determined" in err, err
+        finally:
+            importlib.metadata.version = orig_meta_version
+    finally:
+        App.Console.PrintError = orig_err
+        for k in list(sys.modules):
+            if k == "openskp" or k.startswith("openskp."):
+                sys.modules.pop(k, None)
+        sys.modules.update(saved_openskp)
+        importlib.reload(importSKP)
+
+    assert importSKP.openskp is not None and importSKP._OPENSKP_LOAD_ERROR is None
+    print("check_missing_dependency_and_version_errors: OK (missing openskp, defusedxml, combined, old/unknown version)")
+
+
+def check_public_transforms_parity():
+    import importSKP
+    from openskp import _core
+
+    matrices = [
+        [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 12.5, -7.25, 3.5, 1.0],
+        [0.0, -3.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.5, 10.0, 20.0, -5.0, 1.0],
+        [-1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 50.0, 100.0, 0.0, 1.0],
+        [1.0, 0.5, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 100.0, 100.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 2000.0, 0.0, 0.0, 0.01],
+        [0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 4.0, -8.0, 12.0, 2.5],
+        [1.0, 0.2, -0.1, 0.0, 1.5, 0.3, 0.1, -0.2, 0.8, 1.0, 2.0, 3.0],  # 12-element
+    ]
+    pts = [(0.0, 0.0, 0.0), (1.0, 2.0, 3.0), (-4.5, 7.25, 11.0)]
+
+    for m in matrices:
+        for pt in pts:
+            got = importSKP._transform_inch_point(pt, m)
+            want = _core.transform_point(pt, m)
+            for a, b in zip(got, want):
+                assert abs(a - b) <= 1e-12, f"transform mismatch for {m}: {got} != {want}"
+
+    for ma in matrices:
+        for mb in matrices:
+            got = importSKP._multiply_m13(ma, mb)
+            want = _core.multiply_matrices(ma, mb)
+            assert len(got) == 13 and len(want) == 13
+            for a, b in zip(got, want):
+                assert abs(a - b) <= 1e-11, f"multiply mismatch: {got} != {want}"
+
+    assert importSKP._transform_inch_point((1, 2, 3), None) == (1.0, 2.0, 3.0)
+    assert importSKP._multiply_m13(None, matrices[5]) == _core.multiply_matrices(None, matrices[5])
+    assert importSKP._multiply_m13(matrices[5], None) == _core.multiply_matrices(matrices[5], None)
+    print("check_public_transforms_parity: OK")
+
+
+def check_describe_image_format():
+    import importSKP
+
+    cases = [
+        (b"II*\x00rest", "", "TIFF"),
+        (b"MM\x00*rest", "", "TIFF"),
+        (b"BM\x00\x00rest", "", "BMP"),
+        (b"GIF89arest", "", "GIF"),
+        (b"RIFF\x00\x00\x00\x00WEBPrest", "", "WebP"),
+        (b"8BPSrest", "", "PSD"),
+        (b"DDS rest", "", "DDS"),
+        (b"\x00\x00\x00\x0cjP  rest", "", "JPEG 2000"),
+        (b"\x00" * 32 + b"TRUEVISION-XFILE.\x00", "", "TGA"),
+        (b"\x89PNG\r\n\x1a\ncorrupt", "brick.png", "PNG"),
+        (b"\x00\x01\x02\x03", "", "an unrecognized format"),
+    ]
+    for data, fname, expected in cases:
+        got = importSKP._describe_image_format(data, fname)
+        assert got == expected, f"for {fname!r}: expected {expected!r}, got {got!r}"
+    print("check_describe_image_format: OK")
+
+
+def main():
+    check_no_vendor_and_installed_openskp()
+    check_parses_without_earcut()
+    check_missing_dependency_and_version_errors()
+    check_public_transforms_parity()
+    check_describe_image_format()
+
+
+_harness.run(main)

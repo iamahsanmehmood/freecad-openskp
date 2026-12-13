@@ -5,7 +5,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import importSKP  # noqa: E402,F401  - registers the vendored openskp
+import importSKP  # noqa: E402,F401
 
 # The synthetic model's instances that sit at the top level (not inside Table):
 # name -> (3x3 row-major, translation in inches). Leg is a 2 x 2 x 28 in box.
