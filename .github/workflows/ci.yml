@@ -67,6 +67,11 @@ jobs:
       - name: Run dependency and version check tests
         run: ${{ steps.locate.outputs.freecadcmd }} tests/test_dependencies.py
 
+      - name: Run namespace package and v0.6.0 .FCStd compatibility tests
+        run: |
+          git fetch origin fd6eba50bbe5f3ccc48b3c4bcad1c7c776ed2943 --depth=1
+          ${{ steps.locate.outputs.freecadcmd }} tests/test_namespace.py
+
       - name: Run textured materials option tests
         run: |
           git fetch origin a7544128e7f02476cfb0781029dc72001bf9003e --depth=1
@@ -159,6 +164,7 @@ jobs:
 
       - name: Run the GUI check
         run: |
+          git fetch origin fd6eba50bbe5f3ccc48b3c4bcad1c7c776ed2943 --depth=1
           export GUI_OUT="$RUNNER_TEMP/gui-out" GUI_TESTS_DIR="$GITHUB_WORKSPACE/tests"
           xvfb-run -a -s "-screen 0 1600x1000x24" timeout 300 squashfs-root/AppRun             "$GITHUB_WORKSPACE/tests/gui_hierarchy.py" || true
           if [ ! -f "$GUI_OUT/result.txt" ]; then echo "::error::the GUI check wrote no result"; exit 1; fi

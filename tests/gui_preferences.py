@@ -60,15 +60,15 @@ def main():
         assert "freecad.openskp_importer.init_gui" in sys.modules, (
             "FreeCAD did not run freecad/openskp_importer/init_gui.py at startup"
         )
-        import importSKP
+        from freecad.openskp_importer import importer
 
-        installed = os.path.normcase(os.path.abspath(importSKP.__file__))
+        installed = os.path.normcase(os.path.abspath(importer.__file__))
         user_mod = os.path.normcase(os.path.join(App.getUserAppDataDir(), "Mod"))
         assert installed.startswith(user_mod), (installed, user_mod)
-        lines.append(f"init_gui ran at startup; importSKP from {importSKP.__file__}")
+        lines.append(f"init_gui ran at startup; importer from {importer.__file__}")
 
-        params = App.ParamGet(importSKP._PARAM_PATH)
-        names = [name for name, _l, _d, _t in importSKP.IMPORT_PREFERENCES]
+        params = App.ParamGet(importer._PARAM_PATH)
+        names = [name for name, _l, _d, _t in importer.IMPORT_PREFERENCES]
         for name in names + ["MergeOnImport"]:
             params.RemBool(name)
         # Values set before under Tools > Edit parameters.
@@ -127,7 +127,7 @@ def main():
         assert shown == want_shown, shown
         lines.append(f"page shows the stored values and the defaults: {shown}, layout item {merge_index}")
 
-        stored = {name: importSKP._stored_bool_preference(name) for name in names + ["MergeOnImport"]}
+        stored = {name: importer._stored_bool_preference(name) for name in names + ["MergeOnImport"]}
         want_stored = {
             "MakeSolids": None,
             "ImportAssemblies": None,

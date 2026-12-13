@@ -31,14 +31,14 @@ import _harness  # noqa: E402
 
 try:
     import Draft  # noqa: E402
-    import importSKP  # noqa: E402
+    from freecad.openskp_importer import exporter, importer  # noqa: E402
 
     import FreeCAD as App  # noqa: E402
 except BaseException:
     _harness.die()
 
 FIXTURES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
-MM = importSKP.INCH_TO_MM
+MM = importer.INCH_TO_MM
 
 
 def _scan_fixture_no_private_paths(path):
@@ -96,8 +96,8 @@ def check_hierarchy_annotations(path):
     """
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=False)
-        stats = importSKP.last_import_stats
+        importer.import_skp(path, doc, merge=False)
+        stats = importer.last_import_stats
         assert stats["import_annotations"] is True, stats
         assert stats["texts_built"] == 1, stats
         assert stats["texts_skipped_no_position"] == 1, stats
@@ -107,7 +107,7 @@ def check_hierarchy_annotations(path):
         model_part = doc.getObject(stats["model_part"])
         direct_groups = {
             o.Label: o
-            for o in importSKP._direct_children(model_part)
+            for o in exporter._direct_children(model_part)
             if o.TypeId == "App::DocumentObjectGroup"
         }
         assert sorted(direct_groups) == ["Framing", "Layer0"], sorted(direct_groups)
@@ -179,8 +179,8 @@ def check_merged_annotations(path):
     inside an Annotations group per SketchUp tag."""
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=True)
-        stats = importSKP.last_import_stats
+        importer.import_skp(path, doc, merge=True)
+        stats = importer.last_import_stats
         assert stats["texts_built"] == 1 and stats["dimensions_built"] == 2, stats
         assert stats["texts_skipped_no_position"] == 1, stats
 
@@ -236,8 +236,8 @@ def check_real_2021_annotations():
     for merge in (False, True):
         doc = App.newDocument()
         try:
-            importSKP.import_skp(path_2021, doc, merge=merge)
-            stats = importSKP.last_import_stats
+            importer.import_skp(path_2021, doc, merge=merge)
+            stats = importer.last_import_stats
             dims = [
                 o for o in doc.Objects if getattr(o, "SketchUpAnnotationKind", "") == "linear_dimension"
             ]
@@ -276,8 +276,8 @@ def check_real_2021_annotations():
                 f.write(raw_2021[:pk_off] + zbuf.getvalue())
             cdoc = App.newDocument()
             try:
-                importSKP.import_skp(constrained_vff, cdoc, merge=False)
-                cst = importSKP.last_import_stats
+                importer.import_skp(constrained_vff, cdoc, merge=False)
+                cst = importer.last_import_stats
                 assert cst["dimensions_built"] == want_built, (axis_code, cst)
                 assert cst["constrained_dimensions_skipped"] == want_skip, (axis_code, cst)
                 if want_skip:
@@ -302,8 +302,8 @@ def check_dimension_planes_and_capilla():
     cap_path = os.path.join(FIXTURES_DIR, "capilla_quiroz_v17.skp")
     doc = App.newDocument()
     try:
-        importSKP.import_skp(cap_path, doc, merge=False)
-        stats = importSKP.last_import_stats
+        importer.import_skp(cap_path, doc, merge=False)
+        stats = importer.last_import_stats
         txts = [
             o for o in doc.Objects if getattr(o, "SketchUpAnnotationKind", "").endswith("text")
         ]
@@ -326,23 +326,23 @@ def check_dimension_planes_and_capilla():
     doc2 = App.newDocument()
     try:
         # Scalar offset alone -> zero offset (on segment)
-        scalar_only = importSKP._tag_dimension(
+        scalar_only = importer._tag_dimension(
             Dimension(text="<>", hidden=False, a=(0.0, 20.0, 10.0), b=(-12.0, 20.0, 10.0), offset=-5.0),
             is_vff=False,
         )
         st = {"dimensions_built": 0, "texts_built": 0, "texts_skipped_no_position": 0}
-        d0 = importSKP._create_draft_dimension_obj(doc2, scalar_only, None, st)
+        d0 = importer._create_draft_dimension_obj(doc2, scalar_only, None, st)
         assert d0 is not None
         _assert_vec_in(d0.Dimline, (-6.0, 20.0, 10.0), label="scalar-only Dimline on segment")
         assert d0.SketchUpDraftOverride == "", d0.SketchUpDraftOverride
 
         # Explicit offset_vector -> applied cleanly, and '<>' inside text -> '$dim'
-        with_ov = importSKP._tag_dimension(
+        with_ov = importer._tag_dimension(
             Dimension(text="Span <> TYP", hidden=False, a=(0.0, 20.0, 10.0), b=(-12.0, 20.0, 10.0), offset=5.0),
             is_vff=False,
             extra={"offset_vector": (0.0, 0.0, -5.0)},
         )
-        d1 = importSKP._create_draft_dimension_obj(doc2, with_ov, None, st)
+        d1 = importer._create_draft_dimension_obj(doc2, with_ov, None, st)
         assert d1 is not None
         _assert_normal_orthogonal(d1, "offset_vector dim")
         _assert_vec_in(d1.Dimline, (-6.0, 20.0, 5.0), label="offset_vector Dimline")
@@ -356,7 +356,7 @@ def check_dimension_planes_and_capilla():
         ann_17_model = openskp.SkpFile.open(os.path.join(FIXTURES_DIR, "annotations_2017.skp")).parse()
         assert [t.leader_type for t in ann_17_model.root.texts] == [2, 0], ann_17_model.root.texts
         for rt in ann_17_model.root.texts:
-            importSKP._create_draft_text_obj(doc2, rt, None, st)
+            importer._create_draft_text_obj(doc2, rt, None, st)
         assert st["texts_built"] == 1 and st["texts_skipped_no_position"] == 1, st
     finally:
         App.closeDocument(doc2.Name)
@@ -387,15 +387,15 @@ def check_draft_failure_orphan_cleanup_and_isolation(path):
         Draft.make_text = orphan_raising_txt
         base_doc = App.newDocument()
         try:
-            importSKP.import_skp(cap_path, base_doc, merge=False, annotations=False)
-            want_cap_faces = importSKP.last_import_stats["faces_built"]
+            importer.import_skp(cap_path, base_doc, merge=False, annotations=False)
+            want_cap_faces = importer.last_import_stats["faces_built"]
         finally:
             App.closeDocument(base_doc.Name)
 
         doc = App.newDocument()
         try:
-            importSKP.import_skp(cap_path, doc, merge=False)
-            stats = importSKP.last_import_stats
+            importer.import_skp(cap_path, doc, merge=False)
+            stats = importer.last_import_stats
             assert stats["faces_built"] == want_cap_faces and want_cap_faces > 0, stats
             assert stats["dimensions_built"] == 0 and stats["texts_built"] == 0, stats
             assert stats["annotation_failures"] == 27, stats
@@ -417,23 +417,23 @@ def check_draft_failure_orphan_cleanup_and_isolation(path):
         ("_make_annotations_group", (False, True)),
         ("_collect_world_annotations", (True,)),
     ):
-        orig_helper = getattr(importSKP, attr_name)
+        orig_helper = getattr(importer, attr_name)
         try:
             def boom(*_a, **_kw):
                 raise RuntimeError(f"boom in {attr_name}")
 
-            setattr(importSKP, attr_name, boom)
+            setattr(importer, attr_name, boom)
             for merge_flag in modes:
                 doc = App.newDocument()
                 try:
-                    importSKP.import_skp(path, doc, merge=merge_flag)
-                    st = importSKP.last_import_stats
+                    importer.import_skp(path, doc, merge=merge_flag)
+                    st = importer.last_import_stats
                     assert st["faces_built"] == 2, (attr_name, merge_flag, st)
                     assert st["annotation_failures"] >= 1, (attr_name, merge_flag, st)
                 finally:
                     App.closeDocument(doc.Name)
         finally:
-            setattr(importSKP, attr_name, orig_helper)
+            setattr(importer, attr_name, orig_helper)
     print("check_draft_failure_orphan_cleanup_and_isolation: OK (0 orphans, all outer paths guarded)")
 
 
@@ -478,28 +478,28 @@ def check_exponential_merged_walk_and_cap(path):
         doc = App.newDocument()
         try:
             t0 = time.time()
-            importSKP.import_skp(path, doc, merge=True)
+            importer.import_skp(path, doc, merge=True)
             elapsed = time.time() - t0
             assert elapsed < 2.0, f"20-level empty DAG took {elapsed:.2f}s"
-            assert importSKP.last_import_stats["dimensions_built"] == 0
+            assert importer.last_import_stats["dimensions_built"] == 0
         finally:
             App.closeDocument(doc.Name)
 
-        orig_cap = importSKP._MAX_IMPORTED_ANNOTATIONS
-        importSKP._MAX_IMPORTED_ANNOTATIONS = 50
+        orig_cap = importer._MAX_IMPORTED_ANNOTATIONS
+        importer._MAX_IMPORTED_ANNOTATIONS = 50
         try:
             openskp.SkpFile.parse = lambda self, *a, **kw: build_binary_dag(self, orig_parse(self, *a, **kw), 15, True)
             doc2 = App.newDocument()
             try:
-                importSKP.import_skp(path, doc2, merge=True)
-                st2 = importSKP.last_import_stats
+                importer.import_skp(path, doc2, merge=True)
+                st2 = importer.last_import_stats
                 assert st2["dimensions_built"] == 50, st2
                 assert st2["annotations_capped"] > 0, st2
                 assert any("capped imported annotations at 50" in w for w in st2["warnings"]), st2["warnings"]
             finally:
                 App.closeDocument(doc2.Name)
         finally:
-            importSKP._MAX_IMPORTED_ANNOTATIONS = orig_cap
+            importer._MAX_IMPORTED_ANNOTATIONS = orig_cap
     finally:
         openskp.SkpFile.parse = orig_parse
     print("check_exponential_merged_walk_and_cap: OK (20-level DAG instant, 32,768 leaf dims capped)")
@@ -514,7 +514,7 @@ def check_active_document_switching(path):
     try:
         App.setActiveDocument(other_doc.Name)
         assert App.activeDocument().Name == other_doc.Name
-        importSKP.import_skp(path, target_doc, merge=False)
+        importer.import_skp(path, target_doc, merge=False)
         assert App.activeDocument().Name == other_doc.Name, App.activeDocument().Name
         assert len(other_doc.Objects) == 0, [o.Label for o in other_doc.Objects]
         target_dims = [
@@ -568,8 +568,8 @@ def check_nested_sheared_annotations(path):
     openskp.SkpFile.parse = parse_with_nested_shear
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=False)
-        stats = importSKP.last_import_stats
+        importer.import_skp(path, doc, merge=False)
+        stats = importer.last_import_stats
         components = doc.getObject(stats["components_group"])
         outer_part = next(o for o in components.Group if o.Label == "OuterFrame")
         outer_annots = [o for o in outer_part.Group if getattr(o, "SketchUpAnnotations", False)]
@@ -594,7 +594,7 @@ def check_preference_and_export(path):
     Annotations groups."""
     import openskp
 
-    params = App.ParamGet(importSKP._PARAM_PATH)
+    params = App.ParamGet(importer._PARAM_PATH)
     try:
         for pref_val, arg_val, want_flag, want_txts, want_dims in (
             (None, None, True, 1, 2),
@@ -610,10 +610,10 @@ def check_preference_and_export(path):
             doc = App.newDocument()
             try:
                 if arg_val is None:
-                    importSKP.import_skp(path, doc, merge=False)
+                    importer.import_skp(path, doc, merge=False)
                 else:
-                    importSKP.import_skp(path, doc, merge=False, annotations=arg_val)
-                stats = importSKP.last_import_stats
+                    importer.import_skp(path, doc, merge=False, annotations=arg_val)
+                stats = importer.last_import_stats
                 assert stats["import_annotations"] is want_flag, (pref_val, arg_val, stats)
                 assert stats["texts_built"] == want_txts, (pref_val, arg_val, stats)
                 assert stats["dimensions_built"] == want_dims, (pref_val, arg_val, stats)
@@ -624,10 +624,10 @@ def check_preference_and_export(path):
 
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=False, annotations=True)
+        importer.import_skp(path, doc, merge=False, annotations=True)
         with tempfile.TemporaryDirectory() as tmp:
             out_skp = os.path.join(tmp, "exported.skp")
-            importSKP.export(list(doc.Objects), out_skp)
+            exporter.export(list(doc.Objects), out_skp)
             rt = openskp.SkpFile.open(out_skp).parse()
             assert len(rt.root.faces) == 1 and len(rt.root.instances) == 1
     finally:
@@ -653,8 +653,8 @@ def check_text_labels_follow_their_leader():
     for merge in (True, False):
         doc = App.newDocument()
         try:
-            importSKP.import_skp(path, doc, merge=merge, annotations=True)
-            stats = importSKP.last_import_stats
+            importer.import_skp(path, doc, merge=merge, annotations=True)
+            stats = importer.last_import_stats
             assert stats["texts_built"] == 4 and stats["texts_skipped_no_position"] == 0, (merge, stats)
             texts = {
                 o.Text[0]: o for o in doc.Objects if getattr(o, "SketchUpAnnotationKind", "").endswith("text")
@@ -673,10 +673,10 @@ def check_text_labels_follow_their_leader():
     # A view-based leader in a file with no saved view goes on its anchor, and
     # older openskp gave the same stored vector as label_point only.
     view_text = openskp.model.TextEntity(text="v", point=(1.0, 2.0, 3.0), leader=(5.0, 6.0, 0.0), leader_type=1)
-    assert importSKP._text_label_position_in(view_text, None, None) == (1.0, 2.0, 3.0)
-    assert importSKP._saved_view_axes(openskp.model.SkpModel()) is None
+    assert importer._text_label_position_in(view_text, None, None) == (1.0, 2.0, 3.0)
+    assert importer._saved_view_axes(openskp.model.SkpModel()) is None
     old_text = openskp.model.TextEntity(text="o", point=(1.0, 2.0, 3.0), label_point=(5.0, 6.0, 7.0))
-    assert importSKP._text_label_position_in(old_text, None, None) == (6.0, 8.0, 10.0)
+    assert importer._text_label_position_in(old_text, None, None) == (6.0, 8.0, 10.0)
     print("check_text_labels_follow_their_leader: OK (pushpin and view-based leaders match SketchUp)", flush=True)
 
 

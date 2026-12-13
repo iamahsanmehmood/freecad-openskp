@@ -4,7 +4,7 @@ It shows every import option the add-on reads from BaseApp/Preferences/Mod/OpenS
 with its default, so nobody has to know the parameter names to change one. It reads and
 writes the same parameters the importer reads, so values set before under Tools > Edit
 parameters keep working. A value equal to its default is not stored (see
-``importSKP.set_bool_preference``).
+``freecad.openskp_importer.importer.set_bool_preference``).
 """
 import FreeCAD as App
 
@@ -26,9 +26,9 @@ class OpenSKPPreferencesPage:
     ``saveSettings``."""
 
     def __init__(self, *_args):
-        import importSKP
+        from . import importer
 
-        self._importer = importSKP
+        self._importer = importer
         self.form = QtWidgets.QWidget()
         self.form.setWindowTitle("SketchUp")
         outer = QtWidgets.QVBoxLayout(self.form)
@@ -45,7 +45,7 @@ class OpenSKPPreferencesPage:
         layout.addWidget(self._note("Default: automatic. Parameter MergeOnImport."))
 
         self.checks = {}
-        for name, label, default, text in importSKP.IMPORT_PREFERENCES:
+        for name, label, default, text in importer.IMPORT_PREFERENCES:
             check = QtWidgets.QCheckBox(label)
             check.setObjectName(name)
             layout.addWidget(check)
@@ -56,8 +56,8 @@ class OpenSKPPreferencesPage:
         outer.addWidget(
             self._note(
                 "Stored under Tools > Edit parameters > BaseApp/Preferences/Mod/OpenSKP, only "
-                "when different from the default. Arguments passed to importSKP.import_skp() "
-                "from Python override these."
+                "when different from the default. Arguments passed to "
+                "freecad.openskp_importer.importer.import_skp() from Python override these."
             )
         )
         outer.addStretch(1)

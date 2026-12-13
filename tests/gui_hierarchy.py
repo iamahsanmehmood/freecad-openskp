@@ -182,17 +182,17 @@ def main():
     try:
         import FreeCAD as App
 
-        import importSKP
+        from freecad.openskp_importer import exporter, importer, textures, view_providers
         from _synthetic import VISIBLE_BOUNDS_IN, write_synthetic
 
-        mm = importSKP.INCH_TO_MM
+        mm = importer.INCH_TO_MM
         path = os.path.join(OUT, "synthetic.skp")
         write_synthetic(path)
         lines = []
 
         doc = App.newDocument("Hierarchy")
-        importSKP.import_skp(path, doc, merge=False)
-        stats = importSKP.last_import_stats
+        importer.import_skp(path, doc, merge=False)
+        stats = importer.last_import_stats
         components = doc.getObject(stats["components_group"])
         assert not components.ViewObject.Visibility
         for part in components.Group:
@@ -209,7 +209,7 @@ def main():
         lines.append(f"hierarchy: the view draws {drawn} mm, as SketchUp shows it")
 
         merged = App.newDocument("Merged")
-        importSKP.import_skp(path, merged, merge=True)
+        importer.import_skp(path, merged, merge=True)
         view = _show(merged, "merged")
         drawn = _drawn_bounds(view)
         _check_bounds("merged", drawn, VISIBLE_BOUNDS_IN, mm)
@@ -218,8 +218,8 @@ def main():
         # MakeSolids (#21): the same model with each closed component a solid draws the
         # same, and every solid's faces still carry one colour each.
         solid_doc = App.newDocument("Solids")
-        importSKP.import_skp(path, solid_doc, merge=False, solids=True)
-        stats = importSKP.last_import_stats
+        importer.import_skp(path, solid_doc, merge=False, solids=True)
+        stats = importer.last_import_stats
         assert stats["solids_built"] == 2, stats["solids_built"]
         for name, colors in stats["object_face_colors"].items():
             obj = solid_doc.getObject(name)
@@ -235,7 +235,7 @@ def main():
         from pivy import coin
 
         hid_doc = App.newDocument("HiddenInSketchUp")
-        importSKP.import_skp(os.path.join(TESTS, "fixtures", "hidden_in_sketchup_2021.skp"), hid_doc, merge=False)
+        importer.import_skp(os.path.join(TESTS, "fixtures", "hidden_in_sketchup_2021.skp"), hid_doc, merge=False)
         hidden_objs = [o for o in hid_doc.Objects if getattr(o, "SketchUpHidden", False)]
         assert hidden_objs and all(not o.ViewObject.Visibility for o in hidden_objs), [
             (o.Label, o.ViewObject.Visibility) for o in hidden_objs
@@ -261,8 +261,8 @@ def main():
         import UtilsAssembly
 
         asm_doc = App.newDocument("Assemblies")
-        importSKP.import_skp(path, asm_doc, merge=False, assemblies=True)
-        stats = importSKP.last_import_stats
+        importer.import_skp(path, asm_doc, merge=False, assemblies=True)
+        stats = importer.last_import_stats
         assert stats["assemblies"] == 2, stats
         components = asm_doc.getObject(stats["components_group"])
         by_label = {o.Label: o for o in components.Group}
@@ -296,8 +296,8 @@ def main():
         # cylinders and frustums render with exact bounds and 1:1 DiffuseColor.
         plate_path = os.path.join(TESTS, "fixtures", "plate_with_hole_2021.skp")
         plate_doc = App.newDocument("PlateWithHole")
-        importSKP.import_skp(plate_path, plate_doc, merge=False, solids=True, curved_surfaces=True)
-        stats = importSKP.last_import_stats
+        importer.import_skp(plate_path, plate_doc, merge=False, solids=True, curved_surfaces=True)
+        stats = importer.last_import_stats
         assert stats["cylinders_built"] == 1 and stats["face_arcs_built"] == 2 and stats["solids_built"] == 1, stats
         for name in stats["object_face_colors"]:
             obj = plate_doc.getObject(name)
@@ -309,8 +309,8 @@ def main():
 
         frustum_path = os.path.join(TESTS, "fixtures", "frustum_2021.skp")
         frustum_doc = App.newDocument("Frustum")
-        importSKP.import_skp(frustum_path, frustum_doc, merge=False, solids=True, curved_surfaces=True)
-        stats = importSKP.last_import_stats
+        importer.import_skp(frustum_path, frustum_doc, merge=False, solids=True, curved_surfaces=True)
+        stats = importer.last_import_stats
         assert stats["cones_built"] == 1 and stats["solids_built"] == 1, stats
         view = _show(frustum_doc, "frustum")
         frustum_drawn = _drawn_bounds(view)
@@ -320,8 +320,8 @@ def main():
 
         sphere_path = os.path.join(TESTS, "fixtures", "sphere_2021.skp")
         sphere_doc = App.newDocument("Sphere")
-        importSKP.import_skp(sphere_path, sphere_doc, merge=False, solids=True, curved_surfaces=True)
-        stats = importSKP.last_import_stats
+        importer.import_skp(sphere_path, sphere_doc, merge=False, solids=True, curved_surfaces=True)
+        stats = importer.last_import_stats
         assert stats["spheres_built"] == 1 and stats["solids_built"] == 1, stats
         for name in stats["object_face_colors"]:
             obj = sphere_doc.getObject(name)
@@ -343,8 +343,8 @@ def main():
 
         for label_mode, merge_mode in (("annotations_hierarchy", False), ("annotations_merged", True)):
             annot_doc = App.newDocument(label_mode)
-            importSKP.import_skp(annot_path, annot_doc, merge=merge_mode)
-            stats = importSKP.last_import_stats
+            importer.import_skp(annot_path, annot_doc, merge=merge_mode)
+            stats = importer.last_import_stats
             assert stats["texts_built"] == 1 and stats["dimensions_built"] == 2, (label_mode, stats)
             assert stats["texts_skipped_no_position"] == 1, (label_mode, stats)
             assert not Gui.Selection.getSelection(annot_doc.Name), (label_mode, "selection not cleared")
@@ -377,8 +377,8 @@ def main():
         sheet = sp_doc.addObject("Spreadsheet::Sheet", "Sheet")
         sheet.ViewObject.doubleClicked()
         Gui.updateGui()
-        importSKP.import_skp(annot_path, sp_doc, merge=False)
-        sp_stats = importSKP.last_import_stats
+        importer.import_skp(annot_path, sp_doc, merge=False)
+        sp_stats = importer.last_import_stats
         assert sp_stats["faces_built"] == 2, sp_stats
         sp_roots = {
             sheet.Name,
@@ -392,8 +392,8 @@ def main():
             assert not [o.Name for o in sp_doc.Objects if "Dimension" in o.Name], [o.Name for o in sp_doc.Objects]
 
         noview_doc = App.newDocument("annotations_no_3d_view", hidden=True)
-        importSKP.import_skp(annot_path, noview_doc, merge=False)
-        nv_stats = importSKP.last_import_stats
+        importer.import_skp(annot_path, noview_doc, merge=False)
+        nv_stats = importer.last_import_stats
         assert nv_stats["faces_built"] == 2, nv_stats
         top_roots = {
             noview_doc.getObject(nv_stats["model_part"]).Name,
@@ -439,12 +439,12 @@ def main():
             )
             st = {"dimensions_built": 0, "texts_built": 0, "texts_skipped_no_position": 0}
             for label, a, b, off in cases:
-                tagged = importSKP._tag_dimension(
+                tagged = importer._tag_dimension(
                     Dimension(text="", hidden=False, a=a, b=b, offset=0.0),
                     is_vff=False,
                     extra=None if off is None else {"offset_vector": off},
                 )
-                dobj = importSKP._create_draft_dimension_obj(vdoc, tagged, None, st)
+                dobj = importer._create_draft_dimension_obj(vdoc, tagged, None, st)
                 assert dobj is not None, (label, st)
                 for got, want in ((dobj.Start, a), (dobj.End, b)):
                     assert (got - App.Vector(*want) * mm).Length <= 1e-6, (label, tuple(got), want)
@@ -495,8 +495,8 @@ def main():
 
         for ver_tag, uv_path in (("2017", tex_uv_2017), ("2021", tex_uv_2021)):
             tdoc = App.newDocument(f"TexturesUV_{ver_tag}")
-            importSKP.import_skp(uv_path, tdoc, merge=False, textures=True)
-            tstats = importSKP.last_import_stats
+            importer.import_skp(uv_path, tdoc, merge=False, textures=True)
+            tstats = importer.last_import_stats
             assert tstats["textures_loaded"] == 2 and tstats["textured_materials"] == 3, (ver_tag, tstats)
             assert tstats["textured_objects"] == 3 and tstats["textures_failed"] == 0, (ver_tag, tstats)
 
@@ -632,8 +632,8 @@ def main():
                 assert stripes_def_obj.ViewObject.DisplayMode == "Shaded"
                 App.closeDocument(tdoc.Name)
                 # Review point 2: closing the document must clear its cached texture entries automatically!
-                assert importSKP._COIN_TEX_NODE_CACHE.total_bytes == 0, importSKP._COIN_TEX_NODE_CACHE.total_bytes
-                assert importSKP._STORE_UNPACK_CACHE.total_bytes == 0, importSKP._STORE_UNPACK_CACHE.total_bytes
+                assert view_providers._COIN_TEX_NODE_CACHE.total_bytes == 0, view_providers._COIN_TEX_NODE_CACHE.total_bytes
+                assert textures._STORE_UNPACK_CACHE.total_bytes == 0, textures._STORE_UNPACK_CACHE.total_bytes
 
                 re_doc = App.openDocument(saved_fcstd)
                 re_doc.recompute()
@@ -713,7 +713,7 @@ def main():
                 tr_60 = _coin_tex_batch_transparencies(re_root.ViewObject.Proxy.tex_root)
                 assert all(abs(v - 0.6) < 0.02 for v in tr_60), tr_60
                 tr60_skp = os.path.join(OUT, "transp_60_export.skp")
-                importSKP.export([re_root], tr60_skp)
+                exporter.export([re_root], tr60_skp)
                 tr60_rt = openskp.SkpFile.open(tr60_skp).parse()
                 tr60_tmats = [m for m in tr60_rt.materials if m.texture is not None]
                 assert len(tr60_tmats) >= 2 and all(abs(m.transparency - 0.4) < 0.03 for m in tr60_tmats), [
@@ -729,7 +729,7 @@ def main():
                 assert re_root.ViewObject.Proxy._rebuild_count > rb_before
                 re_doc.recompute()
                 assert len(re_root.ViewObject.DiffuseColor) == 1
-                assert importSKP._rgb_key(re_root.ViewObject.DiffuseColor[0]) == (26, 204, 51)
+                assert textures._rgb_key(re_root.ViewObject.DiffuseColor[0]) == (26, 204, 51)
                 whole_col_fcstd = os.path.join(OUT, "whole_recolored.FCStd")
                 re_doc.saveAs(whole_col_fcstd)
                 App.closeDocument(re_doc.Name)
@@ -738,7 +738,7 @@ def main():
                 wc_doc.recompute()
                 wc_root = [o for o in wc_doc.Objects if o.Label == "textures_uv_2017 geometry"][0]
                 assert len(wc_root.ViewObject.DiffuseColor) == 1, len(wc_root.ViewObject.DiffuseColor)
-                assert importSKP._rgb_key(wc_root.ViewObject.DiffuseColor[0]) == (26, 204, 51)
+                assert textures._rgb_key(wc_root.ViewObject.DiffuseColor[0]) == (26, 204, 51)
                 App.closeDocument(wc_doc.Name)
             else:
                 view_21 = _show(tdoc, "textures_uv_2021_iso")
@@ -747,7 +747,7 @@ def main():
 
         # Merged layout GUI check + Review point 1 (move & rotate textured object: 1x placement, 0 UV swim)
         mdoc = App.newDocument("TexturesMerged")
-        importSKP.import_skp(tex_uv_2017, mdoc, merge=True, textures=True)
+        importer.import_skp(tex_uv_2017, mdoc, merge=True, textures=True)
         mview = _show(mdoc, "textures_uv_merged_top", lambda v: v.viewTop())
         _check_bounds("textures_uv_merged", _drawn_bounds(mview), tex_uv_hier_bounds_in, mm, tol=0.5)
         mobj = [o for o in mdoc.Objects if o.TypeId == "Part::FeaturePython"][0]
@@ -772,7 +772,7 @@ def main():
         )
         uvs_after_move = _extract_coin_texture_state(mobj.ViewObject.RootNode)[1]
         assert uvs_after_move == uvs_before_move, "moving/rotating textured object swam its local UVs!"
-        assert importSKP._unplaced_shape(mobj).isPartner(mobj.Shape), "unplaced shape must satisfy isPartner in real FreeCAD"
+        assert textures._unplaced_shape(mobj).isPartner(mobj.Shape), "unplaced shape must satisfy isPartner in real FreeCAD"
 
         # Review 3 Must 1 & late-store GUI checks in real Coin3D:
         # (1) Single-face NaN in UV matrix keeps remaining faces textured while drawing the bad face solid:
@@ -814,8 +814,8 @@ def main():
         m_store = [o for o in mdoc.Objects if getattr(o, "IsSketchUpTextureStore", False)][0]
         late_doc = App.newDocument("LateStoreGui")
         try:
-            importSKP._PROCESS_MAT_CACHE.clear()
-            importSKP._PROCESS_TEX_CACHE.clear()
+            textures._PROCESS_MAT_CACHE.clear()
+            textures._PROCESS_TEX_CACHE.clear()
             fp_late = late_doc.addObject("Part::FeaturePython", "LatePasteObj")
             fp_late.addProperty("App::PropertyLink", "SketchUpTextureStore", "SketchUp", "")
             fp_late.addProperty("App::PropertyString", "SketchUpFaceUVsJSON", "SketchUp", "")
@@ -825,7 +825,7 @@ def main():
             )
             one_rec = json.loads(orig_m_uv)["faces"][0]
             fp_late.SketchUpFaceUVsJSON = json.dumps({"v": 1, "faces": [one_rec]})
-            fp_late.Proxy = importSKP._TexturedObjectProxy(fp_late)
+            fp_late.Proxy = textures._TexturedObjectProxy(fp_late)
             fp_late.ViewObject.DiffuseColor = [(0.9, 0.16, 0.75, 1.0)]
             fp_late.Proxy._ensure_gui_view_provider(fp_late)
             Gui.updateGui()
@@ -833,9 +833,9 @@ def main():
             assert _count_coin_fsets(fp_late.ViewObject.Proxy.tex_root) >= 1
             assert len(_collect_coin_tex2_nodes(fp_late.ViewObject.Proxy.tex_root)) == 0
             # Now supply the store pack into late_doc -> must rebuild into textured!
-            s_mats, s_blobs = importSKP._read_store_pack(m_store)
-            late_s = importSKP._ensure_document_texture_store(late_doc, dict(s_blobs.items()), s_mats)
-            importSKP._notify_texture_store_updated(late_s)
+            s_mats, s_blobs = textures._read_store_pack(m_store)
+            late_s = textures._ensure_document_texture_store(late_doc, dict(s_blobs.items()), s_mats)
+            textures._notify_texture_store_updated(late_s)
             Gui.updateGui()
             assert fp_late.SketchUpTextureStore == late_s
             assert len(_collect_coin_tex2_nodes(fp_late.ViewObject.Proxy.tex_root)) >= 1
@@ -847,8 +847,8 @@ def main():
         # Review point 5: Mirrored two-sided textured components (textures_mirrored_2017.skp)
         mir_path = os.path.join(TESTS, "fixtures", "textures_mirrored_2017.skp")
         mir_doc = App.newDocument("TexturesMirrored")
-        importSKP.import_skp(mir_path, mir_doc, merge=False, textures=True)
-        mir_stats = importSKP.last_import_stats
+        importer.import_skp(mir_path, mir_doc, merge=False, textures=True)
+        mir_stats = importer.last_import_stats
         assert mir_stats.get("mirrored_copies") == 2 and mir_stats["links"] == 2, mir_stats
         _show(mir_doc, "textures_mirrored_top", lambda v: v.viewTop())
         _show(mir_doc, "textures_mirrored_bottom", lambda v: v.viewBottom())
@@ -866,7 +866,7 @@ def main():
         mz_gui.ViewObject.DiffuseColor = [(0.9, 0.1, 0.2, 1.0)]
         Gui.updateGui()
         mz_exp = os.path.join(OUT, "flipped_recolor_rt.skp")
-        importSKP.export([mz_gui], mz_exp)
+        exporter.export([mz_gui], mz_exp)
         mz_rt = openskp.SkpFile.open(mz_exp).parse()
         assert any(
             m.texture is None and max(abs(a - b) for a, b in zip(m.color[:3], (230, 26, 51))) <= 2
@@ -925,7 +925,7 @@ def main():
         openskp.SkpFile.parse = _open_cyl_parse
         cyl_doc = App.newDocument("TexturedOpenCylinder")
         try:
-            importSKP.import_skp(
+            importer.import_skp(
                 os.path.join(TESTS, "fixtures", "cylinder_2017.skp"),
                 cyl_doc,
                 merge=True,
@@ -934,7 +934,7 @@ def main():
             )
         finally:
             openskp.SkpFile.parse = orig_skp_parse
-        cyl_stats = importSKP.last_import_stats
+        cyl_stats = importer.last_import_stats
         assert cyl_stats["cylinders_built"] == 1 and cyl_stats["textured_objects"] == 1, cyl_stats
         _show(cyl_doc, "textured_cylinder_front_back")
         cyl_hues = _sample_viewport_color_buckets(os.path.join(OUT, "textured_cylinder_front_back.png"))
@@ -979,8 +979,8 @@ def main():
         with open(col_skp_out, "wb") as fh:
             fh.write(cb.to_bytes())
         col_doc = App.newDocument("Colorize2017")
-        importSKP.import_skp(col_skp_out, col_doc, merge=True, textures=True)
-        col_stats = importSKP.last_import_stats
+        importer.import_skp(col_skp_out, col_doc, merge=True, textures=True)
+        col_stats = importer.last_import_stats
         assert col_stats["textures_loaded"] == 1 and col_stats["textured_materials"] == 4, col_stats
         _show(col_doc, "colorize_2017_top", lambda v: v.viewTop())
         col_hues = _sample_viewport_color_buckets(os.path.join(OUT, "colorize_2017_top.png"))
@@ -995,8 +995,8 @@ def main():
         # to compare directly against SketchUp's own embedded thumbnails!
         cap_path = os.path.join(TESTS, "fixtures", "capilla_quiroz_v17.skp")
         cap_doc = App.newDocument("CapillaTextured")
-        importSKP.import_skp(cap_path, cap_doc, merge=False, textures=True)
-        cap_stats = importSKP.last_import_stats
+        importer.import_skp(cap_path, cap_doc, merge=False, textures=True)
+        cap_stats = importer.last_import_stats
         assert cap_stats["textures_loaded"] >= 3 and cap_stats["textures_failed"] == 0, cap_stats
         cap_geom = {o.Label: o for o in cap_doc.Objects if o.TypeId in ("Part::Feature", "Part::FeaturePython")}
         assert cap_geom["grada geometry"].TypeId == "Part::FeaturePython"
@@ -1032,13 +1032,13 @@ def main():
         sp_sheet = sp_tex_doc.addObject("Spreadsheet::Sheet", "Sheet")
         sp_sheet.ViewObject.doubleClicked()
         Gui.updateGui()
-        importSKP.import_skp(tex_uv_2017, sp_tex_doc, merge=False, textures=True)
-        assert importSKP.last_import_stats["textured_objects"] == 3
+        importer.import_skp(tex_uv_2017, sp_tex_doc, merge=False, textures=True)
+        assert importer.last_import_stats["textured_objects"] == 3
         App.closeDocument(sp_tex_doc.Name)
 
         nv_tex_doc = App.newDocument("textures_no_3d_view", hidden=True)
-        importSKP.import_skp(tex_uv_2017, nv_tex_doc, merge=False, textures=True)
-        assert importSKP.last_import_stats["textured_objects"] == 3
+        importer.import_skp(tex_uv_2017, nv_tex_doc, merge=False, textures=True)
+        assert importer.last_import_stats["textured_objects"] == 3
         App.closeDocument(nv_tex_doc.Name)
 
         # Subprocess GUI check WITHOUT the add-on installed: open saved .FCStd in a clean
@@ -1062,7 +1062,7 @@ def main():
                     "def run_check():\n"
                     "    try:\n"
                     "        try:\n"
-                    "            import importSKP\n"
+                    "            import freecad.openskp_importer.importer\n"
                     "            addon_loaded = True\n"
                     "        except ImportError:\n"
                     "            addon_loaded = False\n"
@@ -1122,6 +1122,109 @@ def main():
             )
             shutil.rmtree(no_addon_dir, ignore_errors=True)
 
+            # Verify newly saved GUI .FCStd records namespaced proxy modules (H1, M3)
+            import zipfile as _zf_ns
+
+            with _zf_ns.ZipFile(saved_fcstd, "r") as _zf_new:
+                _new_doc_xml = _zf_new.read("Document.xml").decode("utf-8", errors="replace")
+                _new_gui_xml = _zf_new.read("GuiDocument.xml").decode("utf-8", errors="replace")
+            assert 'module="freecad.openskp_importer.textures"' in _new_doc_xml
+            assert 'module="freecad.openskp_importer.view_providers"' in _new_gui_xml
+            assert 'module="importSKP"' not in _new_doc_xml and 'module="importSKP"' not in _new_gui_xml
+
+            # Backward-compatibility GUI proof (H1): save a textured .FCStd using actual
+            # release v0.6.0's root importSKP.py in a clean GUI subprocess (recording
+            # module="importSKP" in BOTH Document.xml and GuiDocument.xml), then open it
+            # in this GUI session running the new namespaced add-on.
+            v060_commit = "fd6eba50bbe5f3ccc48b3c4bcad1c7c776ed2943"
+            v060_src = subprocess.check_output(
+                ["git", "-C", repo_root, "show", f"{v060_commit}:importSKP.py"],
+                stderr=subprocess.PIPE,
+            )
+            v060_dir = os.path.join(OUT, "v060_gui_compat")
+            v060_addon = os.path.join(v060_dir, "addon")
+            v060_user = os.path.join(v060_dir, "user")
+            os.makedirs(v060_addon, exist_ok=True)
+            os.makedirs(v060_user, exist_ok=True)
+            with open(os.path.join(v060_addon, "importSKP.py"), "wb") as _fh_v060:
+                _fh_v060.write(v060_src)
+            v060_fcstd = os.path.join(v060_dir, "saved_by_v060_gui.FCStd")
+            v060_json = os.path.join(v060_dir, "result.json")
+            v060_script = os.path.join(v060_dir, "save_v060_gui.py")
+            with open(v060_script, "w", encoding="utf-8") as _fh_sc:
+                _fh_sc.write(
+                    "import json, os, sys, traceback\n"
+                    f"repo = {repo_root!r}\n"
+                    f"legacy_dir = {v060_addon!r}\n"
+                    "sys.path[:] = [legacy_dir] + [p for p in sys.path if os.path.abspath(p or '.') != os.path.abspath(repo)]\n"
+                    "from PySide import QtCore\n"
+                    "def run_save():\n"
+                    "    try:\n"
+                    "        import openskp\n"
+                    "        import FreeCAD as App, FreeCADGui as Gui\n"
+                    "        import importSKP\n"
+                    "        assert os.path.abspath(importSKP.__file__) == os.path.abspath(os.path.join(legacy_dir, 'importSKP.py')), importSKP.__file__\n"
+                    "        doc = App.newDocument('LegacyV060GUI')\n"
+                    f"        importSKP.import_skp({tex_uv_2017!r}, doc, merge=False, textures=True)\n"
+                    "        Gui.updateGui()\n"
+                    f"        doc.saveAs({v060_fcstd!r})\n"
+                    "        App.closeDocument(doc.Name)\n"
+                    f"        open({v060_json!r}, 'w').write(json.dumps({{'ok': True}}))\n"
+                    "        os._exit(0)\n"
+                    "    except BaseException:\n"
+                    f"        open({v060_json!r}, 'w').write(json.dumps({{'ok': False, 'err': traceback.format_exc()}}))\n"
+                    "        os._exit(1)\n"
+                    "QtCore.QTimer.singleShot(2500, run_save)\n"
+                    "QtCore.QTimer.singleShot(60000, lambda: os._exit(2))\n"
+                )
+            v060_env = dict(os.environ)
+            v060_env.pop("PYTHONPATH", None)
+            v060_env["FREECAD_USER_DATA"] = v060_user
+            v060_proc = subprocess.run(
+                [apprun_cand, v060_script],
+                cwd=v060_dir,
+                env=v060_env,
+                capture_output=True,
+                text=True,
+                timeout=90,
+            )
+            assert os.path.isfile(v060_json), (
+                f"v0.6.0 GUI subprocess wrote no result (rc={v060_proc.returncode}):\n"
+                f"{v060_proc.stdout}\n{v060_proc.stderr}"
+            )
+            v060_res = json.loads(open(v060_json, encoding="utf-8").read())
+            assert v060_res.get("ok"), v060_res
+            assert os.path.isfile(v060_fcstd), v060_fcstd
+
+            with _zf_ns.ZipFile(v060_fcstd, "r") as _zf_old:
+                _old_doc_xml = _zf_old.read("Document.xml").decode("utf-8", errors="replace")
+                _old_gui_xml = _zf_old.read("GuiDocument.xml").decode("utf-8", errors="replace")
+            assert 'module="importSKP"' in _old_doc_xml and 'class="_TexturedObjectProxy"' in _old_doc_xml
+            assert 'module="importSKP"' in _old_gui_xml and 'class="_TexturedViewProviderProxy"' in _old_gui_xml
+            assert 'class="_TextureStoreViewProviderProxy"' in _old_gui_xml
+
+            v060_doc = App.openDocument(v060_fcstd)
+            try:
+                Gui.updateGui()
+                v060_fps = [o for o in v060_doc.Objects if o.TypeId == "Part::FeaturePython"]
+                v060_stores = [o for o in v060_doc.Objects if getattr(o, "IsSketchUpTextureStore", False)]
+                assert len(v060_fps) == 3 and len(v060_stores) == 1
+                for _fp in v060_fps:
+                    assert isinstance(_fp.Proxy, textures._TexturedObjectProxy), type(_fp.Proxy)
+                    assert isinstance(_fp.ViewObject.Proxy, view_providers._TexturedViewProviderProxy), type(_fp.ViewObject.Proxy)
+                    assert _fp.ViewObject.DisplayMode == "Textured", _fp.ViewObject.DisplayMode
+                assert isinstance(v060_stores[0].Proxy, textures._TextureStoreProxy)
+                assert isinstance(v060_stores[0].ViewObject.Proxy, view_providers._TextureStoreViewProviderProxy)
+                v060_root_fp = [o for o in v060_fps if o.Label == "textures_uv_2017 geometry"][0]
+                _v060_dig, _v060_uvs = _extract_coin_texture_state(v060_root_fp.ViewObject.RootNode)
+                assert len(_v060_dig) >= 1 and len(_v060_uvs) >= 1, (
+                    f"v0.6.0 GUI .FCStd did not rebuild Coin textures: {_v060_dig}, {len(_v060_uvs)}"
+                )
+            finally:
+                App.closeDocument(v060_doc.Name)
+                shutil.rmtree(v060_dir, ignore_errors=True)
+            lines.append("v0.6.0 GUI .FCStd backward compatibility verified (all 4 legacy importSKP proxies restored + Coin textures rendered)")
+
         lines.append(
             "textures (#30): selective Part::FeaturePython + Coin3D SoTexture2 verified on 2017/2021 UV/projected, "
             "colorize (plain/tint/shift/tint_half), capilla_quiroz_v17, .FCStd reopen, copy/undo, and without add-on"
@@ -1158,11 +1261,11 @@ def main():
             gs_orig_used = sorted(n for n in gs_orig_all if n != "Foliage 3")
 
             gs_doc = App.newDocument("GardenStudioGUI55")
-            importSKP.import_skp(gs_sample, gs_doc, merge=False, textures=True)
+            importer.import_skp(gs_sample, gs_doc, merge=False, textures=True)
             Gui.updateGui()
 
             gs_rt_direct = os.path.join(OUT, "garden_studio_gui_direct.skp")
-            importSKP.export(list(gs_doc.Objects), gs_rt_direct)
+            exporter.export(list(gs_doc.Objects), gs_rt_direct)
             d_mats, d_tex, d_layers, d_defs = _gs_sig(gs_rt_direct)
             assert d_mats == gs_orig_used, (d_mats, gs_orig_used)
             assert d_tex == gs_orig_tex, (d_tex, gs_orig_tex)
@@ -1176,7 +1279,7 @@ def main():
             gs_re = App.openDocument(gs_fcstd)
             Gui.updateGui()
             gs_rt_reopen = os.path.join(OUT, "garden_studio_gui_reopened.skp")
-            importSKP.export(list(gs_re.Objects), gs_rt_reopen)
+            exporter.export(list(gs_re.Objects), gs_rt_reopen)
             r_mats, r_tex, r_layers, r_defs = _gs_sig(gs_rt_reopen)
             assert r_mats == gs_orig_used, (r_mats, gs_orig_used)
             assert r_tex == gs_orig_tex, (r_tex, gs_orig_tex)
@@ -1201,7 +1304,7 @@ def main():
             gs_re2 = App.openDocument(gs_recol_fcstd)
             Gui.updateGui()
             gs_rt_recol = os.path.join(OUT, "garden_studio_gui_recolored.skp")
-            importSKP.export(list(gs_re2.Objects), gs_rt_recol)
+            exporter.export(list(gs_re2.Objects), gs_rt_recol)
             c_mats, c_tex, c_layers, c_defs = _gs_sig(gs_rt_recol)
             assert "Color_FF0000" in c_mats, c_mats
             assert "Fascia" in c_mats and "Roof metal" not in c_mats, c_mats

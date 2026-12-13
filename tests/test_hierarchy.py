@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _harness  # noqa: E402  - freecadcmd exits 0 on a failing script; see tests/_harness.py
 
 try:
-    import importSKP  # noqa: E402
+    from freecad.openskp_importer import exporter, importer, textures  # noqa: E402
 
     import FreeCAD as App  # noqa: E402
     import Part  # noqa: E402
@@ -36,7 +36,7 @@ except BaseException:
     _harness.die()
 
 FIXTURES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
-MM = importSKP.INCH_TO_MM
+MM = importer.INCH_TO_MM
 
 from _synthetic import LEG_SIZE, SHEARED, TOP_LEVEL_LEGS, write_synthetic  # noqa: E402
 
@@ -46,13 +46,13 @@ def _world_shapes(doc, stats):
     shape mapped through its transform."""
     model_part = doc.getObject(stats["model_part"])
     return [shape.transformGeometry(transform)
-            for _obj, shape, transform, _layer in importSKP._export_leaves([model_part])]
+            for _obj, shape, transform, _layer in exporter._export_leaves([model_part])]
 
 
 def _merged_shapes(path):
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=True)
+        importer.import_skp(path, doc, merge=True)
         return [o.Shape.copy() for o in doc.Objects if hasattr(o, "Shape")]
     finally:
         App.closeDocument(doc.Name)
@@ -73,8 +73,8 @@ def check_same_geometry(path):
     merged = _signature(_merged_shapes(path))
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=False)
-        stats = importSKP.last_import_stats
+        importer.import_skp(path, doc, merge=False)
+        stats = importer.last_import_stats
         assert not stats["merged"], stats
         got = _signature(_world_shapes(doc, stats))
     finally:
@@ -95,8 +95,8 @@ def check_same_geometry(path):
 def check_structure(path):
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=False)
-        stats = importSKP.last_import_stats
+        importer.import_skp(path, doc, merge=False)
+        stats = importer.last_import_stats
 
         assert stats["components"] == 5, f"components {stats['components']} (Leg, Leg (Red), Table, Table (Red), Spare)"
         assert stats["unplaced_components"] == 1, stats["unplaced_components"]
@@ -151,7 +151,7 @@ def check_structure(path):
 
         red = (round(200 / 255, 3), round(30 / 255, 3), round(30 / 255, 3), 1.0)
         blue = (round(30 / 255, 3), round(30 / 255, 3), round(200 / 255, 3), 1.0)
-        grey = tuple(round(c, 3) for c in importSKP._DEFAULT_FACE_RGBA)
+        grey = tuple(round(c, 3) for c in textures._DEFAULT_FACE_RGBA)
         assert geometry_colors("Leg (Red)") == {red}, geometry_colors("Leg (Red)")
         assert geometry_colors("Leg") == {grey}, geometry_colors("Leg")
         assert geometry_colors("Table") == {blue} and geometry_colors("Table (Red)") == {blue}
@@ -178,8 +178,8 @@ def check_link_placements(path):
     it, so a link means in FreeCAD what the instance meant in SketchUp."""
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=False)
-        stats = importSKP.last_import_stats
+        importer.import_skp(path, doc, merge=False)
+        stats = importer.last_import_stats
         model_part = doc.getObject(stats["model_part"])
         layer0 = [o for o in model_part.Group if o.Label == "Layer0"][0]
         for name, (m, t) in TOP_LEVEL_LEGS.items():
@@ -225,14 +225,14 @@ def _flat_export_file(export_list, filename):
     import openskp
 
     b = openskp.create()
-    leaves = list(importSKP._export_leaves(export_list))
+    leaves = list(exporter._export_leaves(export_list))
     layers = {}
     for _obj, _shape, _tr, layer in leaves:
         if layer and layer != "Layer0" and layer not in layers:
             layers[layer] = b.add_layer(layer)
     stats = {"faces_written": 0, "faces_skipped": 0}
     for _obj, shape, tr, layer in leaves:
-        importSKP._add_shape_faces(b, shape, tr, stats, layers.get(layer), None)
+        exporter._add_shape_faces(b, shape, tr, stats, layers.get(layer), None)
     with open(filename, "wb") as f:
         f.write(b.to_bytes())
 
@@ -252,11 +252,11 @@ def check_export(path):
     doc = App.newDocument()
     out_path = os.path.join(FIXTURES_DIR, "_hierarchy_export_tmp.skp")
     try:
-        importSKP.import_skp(path, doc, merge=False)
-        want_sig = _signature(_world_shapes(doc, importSKP.last_import_stats))
+        importer.import_skp(path, doc, merge=False)
+        want_sig = _signature(_world_shapes(doc, importer.last_import_stats))
         # Selecting the model part and everything in it (as Ctrl+A would) must not
         # write anything twice, and the definitions group must add nothing.
-        importSKP.export(list(doc.Objects), out_path)
+        exporter.export(list(doc.Objects), out_path)
         _save_export_sample(out_path, "synthetic_roundtrip.skp")
         model = openskp.SkpFile.open(out_path).parse()
 
@@ -294,7 +294,7 @@ def check_export(path):
         # vertex set, total area, and [19, 25, 25] per-tag face counts.
         re_doc = App.newDocument()
         try:
-            importSKP.import_skp(out_path, re_doc, merge=True)
+            importer.import_skp(out_path, re_doc, merge=True)
             re_shapes = [o.Shape.copy() for o in re_doc.Objects if hasattr(o, "Shape")]
             got_sig = _signature(re_shapes)
             # Synthetic model has no loose edges, so face count, area, vertices, and edge count/length match.
@@ -369,9 +369,9 @@ def check_fixture_component_round_trip():
             flat_out = os.path.join(FIXTURES_DIR, "_nested_flat_out.skp")
             doc = App.newDocument()
             try:
-                importSKP.import_skp(src_path, doc, merge=False)
+                importer.import_skp(src_path, doc, merge=False)
                 _flat_export_file(list(doc.Objects), flat_out)
-                importSKP.export(list(doc.Objects), nested_out)
+                exporter.export(list(doc.Objects), nested_out)
                 _save_export_sample(nested_out, sample_name)
             finally:
                 App.closeDocument(doc.Name)
@@ -402,8 +402,8 @@ def check_fixture_component_round_trip():
             flat_doc = App.newDocument()
             re_doc = App.newDocument()
             try:
-                importSKP.import_skp(flat_out, flat_doc, merge=True)
-                importSKP.import_skp(nested_out, re_doc, merge=True)
+                importer.import_skp(flat_out, flat_doc, merge=True)
+                importer.import_skp(nested_out, re_doc, merge=True)
                 flat_face_sig = _face_signature([o.Shape for o in flat_doc.Objects if hasattr(o, "Shape")])
                 rt_face_sig = _face_signature([o.Shape for o in re_doc.Objects if hasattr(o, "Shape")])
                 assert rt_face_sig[0] == flat_face_sig[0], (sample_name, rt_face_sig[0], flat_face_sig[0])
@@ -430,7 +430,7 @@ def check_fixture_component_round_trip():
 
 def check_merge_preference(path):
     """merge=None follows MergeOnImport when set, and automatic below threshold."""
-    params = App.ParamGet(importSKP._PARAM_PATH)
+    params = App.ParamGet(importer._PARAM_PATH)
     try:
         for value, merged, want_layout, want_reason in (
             (None, False, "hierarchy", "automatic"),
@@ -439,14 +439,14 @@ def check_merge_preference(path):
         ):
             if value is None:
                 params.RemBool("MergeOnImport")
-                assert importSKP._merge_on_import_preference() is None
+                assert importer._merge_on_import_preference() is None
             else:
                 params.SetBool("MergeOnImport", value)
-                assert importSKP._merge_on_import_preference() is value
+                assert importer._merge_on_import_preference() is value
             doc = App.newDocument()
             try:
-                importSKP.import_skp(path, doc)
-                stats = importSKP.last_import_stats
+                importer.import_skp(path, doc)
+                stats = importer.last_import_stats
                 assert stats["merged"] is merged, (value, stats)
                 assert stats["layout"] == want_layout, (value, stats)
                 assert stats["layout_reason"] == want_reason, (value, stats)
@@ -486,10 +486,10 @@ def check_large_hierarchy_warning():
     explicit merge=True/False arguments overriding every preference setting."""
     import tempfile
 
-    threshold = importSKP._LARGE_HIERARCHY_DEFINITION_THRESHOLD
+    threshold = importer._LARGE_HIERARCHY_DEFINITION_THRESHOLD
     assert threshold == 1000, threshold
 
-    params = App.ParamGet(importSKP._PARAM_PATH)
+    params = App.ParamGet(importer._PARAM_PATH)
     orig_print_message = App.Console.PrintMessage
     orig_print_warning = App.Console.PrintWarning
     messages = []
@@ -525,10 +525,10 @@ def check_large_hierarchy_warning():
             ):
                 if pref_val is None:
                     params.RemBool("MergeOnImport")
-                    assert importSKP._merge_on_import_preference() is None
+                    assert importer._merge_on_import_preference() is None
                 else:
                     params.SetBool("MergeOnImport", pref_val)
-                    assert importSKP._merge_on_import_preference() is pref_val
+                    assert importer._merge_on_import_preference() is pref_val
 
                 if assemblies_pref is None:
                     params.RemBool("ImportAssemblies")
@@ -544,8 +544,8 @@ def check_large_hierarchy_warning():
                         kwargs["merge"] = merge_arg
                     if assemblies_arg is not None:
                         kwargs["assemblies"] = assemblies_arg
-                    importSKP.import_skp(skp_path, doc, **kwargs)
-                    stats = importSKP.last_import_stats
+                    importer.import_skp(skp_path, doc, **kwargs)
+                    stats = importer.last_import_stats
                     want_merged = want_layout == "merged"
                     tag = (os.path.basename(skp_path), pref_val, merge_arg, assemblies_pref, assemblies_arg)
                     assert stats["merged"] is want_merged, (tag, stats)
@@ -556,7 +556,7 @@ def check_large_hierarchy_warning():
 
                     parts = [o for o in doc.Objects if o.TypeId in ("App::Part", "Assembly::AssemblyObject")]
                     assert bool(parts) is not want_merged, (tag, len(parts))
-                    if want_reason == "assemblies" and importSKP._assembly_available():
+                    if want_reason == "assemblies" and importer._assembly_available():
                         assert stats["assemblies"] == 1, (tag, stats)
 
                     if want_auto_msg:
@@ -638,8 +638,8 @@ def check_hidden_in_sketchup():
     for assemblies in (False, True):
         doc = App.newDocument()
         try:
-            importSKP.import_skp(HIDDEN_FIXTURE, doc, merge=False, assemblies=assemblies)
-            stats = importSKP.last_import_stats
+            importer.import_skp(HIDDEN_FIXTURE, doc, merge=False, assemblies=assemblies)
+            stats = importer.last_import_stats
             hidden = [o for o in doc.Objects if getattr(o, "SketchUpHidden", False)]
             labels = {o.Label for o in hidden}
             assert all(not o.Visibility for o in hidden), [(o.Label, o.Visibility) for o in hidden]
@@ -669,7 +669,7 @@ def check_hidden_in_sketchup():
             assert all(sorted(f.hidden for f in d.faces.values()) == [False, True] for d in mixed)
             nested = [i for d in rt.definitions.values() for i in d.instances]
             assert {i.name for i in nested if i.hidden} == {"InnerHiddenInst"}, [(i.name, i.hidden) for i in nested]
-            stats = importSKP.last_export_stats
+            stats = exporter.last_export_stats
             assert stats["hidden_instances_written"] == 4 and stats["hidden_faces_written"] == 2, stats
 
             # Shown again in FreeCAD, it exports shown.
@@ -681,8 +681,8 @@ def check_hidden_in_sketchup():
 
     doc = App.newDocument()
     try:
-        importSKP.import_skp(HIDDEN_FIXTURE, doc, merge=True)
-        stats = importSKP.last_import_stats
+        importer.import_skp(HIDDEN_FIXTURE, doc, merge=True)
+        stats = importer.last_import_stats
         objs = {o.Label: o for o in doc.Objects if hasattr(o, "Shape") and not o.Shape.isNull()}
         assert set(objs) == {"Layer0", "Layer0 " + HIDDEN}, sorted(objs)
         shown, kept = objs["Layer0"], objs["Layer0 " + HIDDEN]
@@ -712,7 +712,7 @@ def _export_and_read(doc):
 
     out = os.path.join(FIXTURES_DIR, "_hidden_roundtrip_tmp.skp")
     try:
-        importSKP.export(list(doc.Objects), out)
+        exporter.export(list(doc.Objects), out)
         return openskp.SkpFile.open(out).parse()
     finally:
         if os.path.exists(out):

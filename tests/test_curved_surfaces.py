@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _harness  # noqa: E402  - freecadcmd exits 0 on a failing script; see tests/_harness.py
 
 try:
-    import importSKP  # noqa: E402
+    from freecad.openskp_importer import exporter, importer  # noqa: E402
 
     import FreeCAD as App  # noqa: E402
     import Part  # noqa: E402
@@ -31,7 +31,7 @@ except BaseException:
     _harness.die()
 
 FIXTURES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
-MM = importSKP.INCH_TO_MM
+MM = importer.INCH_TO_MM
 
 
 def _world_shapes(doc, stats, merge):
@@ -39,7 +39,7 @@ def _world_shapes(doc, stats, merge):
         return [o.Shape.copy() for o in doc.Objects if hasattr(o, "Shape")]
     model_part = doc.getObject(stats["model_part"])
     out = []
-    for _obj, shape, transform, _layer in importSKP._export_leaves([model_part]):
+    for _obj, shape, transform, _layer in exporter._export_leaves([model_part]):
         placed = shape.copy()
         placed.transformShape(transform, False, True)
         out.append(placed)
@@ -59,8 +59,8 @@ def check_arcs_fixture(fixture_name):
 
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=True)
-        stats = importSKP.last_import_stats
+        importer.import_skp(path, doc, merge=True)
+        stats = importer.last_import_stats
         assert stats["fit_curved_surfaces"] is False and stats["face_arcs_built"] == 0, stats
         faces = [f for o in doc.Objects if hasattr(o, "Shape") for f in o.Shape.Faces]
         assert sorted(len(f.Edges) for f in faces) == [13, 24], [len(f.Edges) for f in faces]
@@ -70,8 +70,8 @@ def check_arcs_fixture(fixture_name):
     for merge in (True, False):
         doc = App.newDocument()
         try:
-            importSKP.import_skp(path, doc, merge=merge, curved_surfaces=True)
-            stats = importSKP.last_import_stats
+            importer.import_skp(path, doc, merge=merge, curved_surfaces=True)
+            stats = importer.last_import_stats
             assert stats["fit_curved_surfaces"] is True and stats["face_arcs_built"] == 2, stats
             shapes = _world_shapes(doc, stats, merge)
             faces = sorted([f for s in shapes for f in s.Faces], key=lambda f: f.CenterOfMass.x)
@@ -108,8 +108,8 @@ def check_cylinder(fixture_name):
     for merge in (True, False):
         doc = App.newDocument()
         try:
-            importSKP.import_skp(path, doc, merge=merge, curved_surfaces=True)
-            stats = importSKP.last_import_stats
+            importer.import_skp(path, doc, merge=merge, curved_surfaces=True)
+            stats = importer.last_import_stats
             assert stats["cylinders_built"] == 1 and stats["cones_built"] == 0, stats
             assert stats["face_arcs_built"] == 2 and stats["curved_groups_unfitted"] == 0, stats
             shapes = _world_shapes(doc, stats, merge)
@@ -131,7 +131,7 @@ def check_cylinder(fixture_name):
 
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=True, solids=True, curved_surfaces=True)
+        importer.import_skp(path, doc, merge=True, solids=True, curved_surfaces=True)
         solids = [s for o in doc.Objects if hasattr(o, "Shape") for s in o.Shape.Solids]
         assert len(solids) == 1 and solids[0].isValid() and len(solids[0].Faces) == 3, len(solids)
         want_vol = math.pi * (5.0 ** 2) * 12.0 * MM ** 3
@@ -150,8 +150,8 @@ def check_frustum(fixture_name):
     for merge in (True, False):
         doc = App.newDocument()
         try:
-            importSKP.import_skp(path, doc, merge=merge, curved_surfaces=True)
-            stats = importSKP.last_import_stats
+            importer.import_skp(path, doc, merge=merge, curved_surfaces=True)
+            stats = importer.last_import_stats
             assert stats["cones_built"] == 1 and stats["cylinders_built"] == 0, stats
             assert stats["face_arcs_built"] == 2 and stats["curved_groups_unfitted"] == 0, stats
             shapes = _world_shapes(doc, stats, merge)
@@ -168,7 +168,7 @@ def check_frustum(fixture_name):
 
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=True, solids=True, curved_surfaces=True)
+        importer.import_skp(path, doc, merge=True, solids=True, curved_surfaces=True)
         solids = [s for o in doc.Objects if hasattr(o, "Shape") for s in o.Shape.Solids]
         assert len(solids) == 1 and solids[0].isValid() and len(solids[0].Faces) == 3, len(solids)
         want_vol = (math.pi * 4.0 / 3.0) * (36.0 + 18.0 + 9.0) * MM ** 3
@@ -189,8 +189,8 @@ def check_plate_with_hole(fixture_name):
     for merge in (True, False):
         doc = App.newDocument()
         try:
-            importSKP.import_skp(path, doc, merge=merge, curved_surfaces=True)
-            stats = importSKP.last_import_stats
+            importer.import_skp(path, doc, merge=merge, curved_surfaces=True)
+            stats = importer.last_import_stats
             assert stats["cylinders_built"] == 1 and stats["face_arcs_built"] == 2, stats
             shapes = _world_shapes(doc, stats, merge)
             faces = [f for s in shapes for f in s.Faces]
@@ -216,7 +216,7 @@ def check_plate_with_hole(fixture_name):
 
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=True, solids=True, curved_surfaces=True)
+        importer.import_skp(path, doc, merge=True, solids=True, curved_surfaces=True)
         solids = [s for o in doc.Objects if hasattr(o, "Shape") for s in o.Shape.Solids]
         assert len(solids) == 1 and solids[0].isValid() and len(solids[0].Faces) == 7, len(solids)
         want_vol = (400.0 - 16.0 * math.pi) * 2.0 * MM ** 3
@@ -233,11 +233,11 @@ def check_smoothed_blob_stays_faceted(fixture_name):
     doc_off = App.newDocument()
     doc_on = App.newDocument()
     try:
-        importSKP.import_skp(path, doc_off, merge=True, curved_surfaces=False)
+        importer.import_skp(path, doc_off, merge=True, curved_surfaces=False)
         sig_off = _signature([o.Shape.copy() for o in doc_off.Objects if hasattr(o, "Shape")])
 
-        importSKP.import_skp(path, doc_on, merge=True, curved_surfaces=True)
-        stats = importSKP.last_import_stats
+        importer.import_skp(path, doc_on, merge=True, curved_surfaces=True)
+        stats = importer.last_import_stats
         assert stats["cylinders_built"] == 0 and stats["cones_built"] == 0, stats
         assert stats["curved_groups_unfitted"] == 1, stats
         sig_on = _signature([o.Shape.copy() for o in doc_on.Objects if hasattr(o, "Shape")])
@@ -258,8 +258,8 @@ def check_sphere(fixture_name):
     for merge in (True, False):
         doc = App.newDocument()
         try:
-            importSKP.import_skp(path, doc, merge=merge, curved_surfaces=True)
-            stats = importSKP.last_import_stats
+            importer.import_skp(path, doc, merge=merge, curved_surfaces=True)
+            stats = importer.last_import_stats
             assert stats["spheres_built"] == 1 and stats["cylinders_built"] == 0 and stats["cones_built"] == 0, stats
             assert stats["curved_groups_unfitted"] == 0, stats
             shapes = _world_shapes(doc, stats, merge)
@@ -279,7 +279,7 @@ def check_sphere(fixture_name):
 
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=True, solids=True, curved_surfaces=True)
+        importer.import_skp(path, doc, merge=True, solids=True, curved_surfaces=True)
         solids = [s for o in doc.Objects if hasattr(o, "Shape") for s in o.Shape.Solids]
         assert len(solids) == 1 and solids[0].isValid() and len(solids[0].Faces) == 1, len(solids)
         want_vol = (4.0 / 3.0) * math.pi * (5.0 * MM) ** 3
@@ -372,7 +372,7 @@ def check_hemisphere_and_open_dome():
              "arcs_built": 0, "make_solids": True, "fit_curved_surfaces": True,
              "face_arcs_built": 0, "cylinders_built": 0, "cones_built": 0,
              "spheres_built": 0, "curved_groups_unfitted": 0}
-    shapes, _ = importSKP._build_own_geometry(defn, SkpModel(root=defn), stats, None)
+    shapes, _ = importer._build_own_geometry(defn, SkpModel(root=defn), stats, None)
     assert stats["spheres_built"] == 1 and stats["face_arcs_built"] == 1 and stats["solids_built"] == 1, stats
     assert len(shapes) == 1 and shapes[0].ShapeType == "Solid" and len(shapes[0].Faces) == 2
     want_hemi_vol = (2.0 / 3.0) * math.pi * (r * MM) ** 3
@@ -387,7 +387,7 @@ def check_hemisphere_and_open_dome():
               "arcs_built": 0, "make_solids": False, "fit_curved_surfaces": True,
               "face_arcs_built": 0, "cylinders_built": 0, "cones_built": 0,
               "spheres_built": 0, "curved_groups_unfitted": 0}
-    oshapes, _ = importSKP._build_own_geometry(open_defn, SkpModel(root=open_defn), ostats, None)
+    oshapes, _ = importer._build_own_geometry(open_defn, SkpModel(root=open_defn), ostats, None)
     assert ostats["spheres_built"] == 1 and len(oshapes) == 1, ostats
     assert isinstance(oshapes[0].Surface, Part.Sphere)
     assert abs(oshapes[0].Area - 2.0 * math.pi * (r * MM) ** 2) < 1e-1, oshapes[0].Area
@@ -418,7 +418,7 @@ def check_hemisphere_and_open_dome():
               "arcs_built": 0, "make_solids": True, "fit_curved_surfaces": True,
               "face_arcs_built": 0, "cylinders_built": 0, "cones_built": 0,
               "spheres_built": 0, "curved_groups_unfitted": 0}
-    zshapes, _ = importSKP._build_own_geometry(z_defn, SkpModel(root=z_defn), zstats, None)
+    zshapes, _ = importer._build_own_geometry(z_defn, SkpModel(root=z_defn), zstats, None)
     assert zstats["spheres_built"] == 1 and zstats["face_arcs_built"] == 2 and zstats["solids_built"] == 1, zstats
     assert len(zshapes) == 1 and zshapes[0].ShapeType == "Solid" and len(zshapes[0].Faces) == 3, (
         [s.ShapeType for s in zshapes],
@@ -457,7 +457,7 @@ def check_pointed_cone_and_partial_cylinder():
     stats = {"faces_built": 0, "faces_skipped": 0, "edge_runs_built": 0, "edge_runs_skipped": 0,
              "arcs_built": 0, "make_solids": True, "fit_curved_surfaces": True,
              "face_arcs_built": 0, "cylinders_built": 0, "cones_built": 0, "curved_groups_unfitted": 0}
-    shapes, _ = importSKP._build_own_geometry(defn, SkpModel(root=defn), stats, None)
+    shapes, _ = importer._build_own_geometry(defn, SkpModel(root=defn), stats, None)
     assert stats["cones_built"] == 1 and stats["solids_built"] == 1, stats
     assert len(shapes) == 1 and shapes[0].ShapeType == "Solid" and len(shapes[0].Faces) == 2
     assert abs(shapes[0].Volume - (math.pi / 3.0) * 25.0 * 12.0 * MM ** 3) < 1.0, shapes[0].Volume
@@ -515,7 +515,7 @@ def check_pointed_cone_and_partial_cylinder():
     cstats = {"faces_built": 0, "faces_skipped": 0, "edge_runs_built": 0, "edge_runs_skipped": 0,
               "arcs_built": 0, "make_solids": True, "fit_curved_surfaces": True,
               "face_arcs_built": 0, "cylinders_built": 0, "cones_built": 0, "curved_groups_unfitted": 0}
-    cshapes, _ = importSKP._build_own_geometry(cdefn, SkpModel(root=cdefn), cstats, None)
+    cshapes, _ = importer._build_own_geometry(cdefn, SkpModel(root=cdefn), cstats, None)
     assert cstats["cylinders_built"] == 1 and cstats["face_arcs_built"] == 2 and cstats["solids_built"] == 1, cstats
     assert len(cshapes) == 1 and cshapes[0].ShapeType == "Solid" and len(cshapes[0].Faces) == 4
     assert abs(cshapes[0].Volume - 0.5 * math.pi * 36.0 * 10.0 * MM ** 3) < 1.0, cshapes[0].Volume
@@ -556,7 +556,7 @@ def check_unfitted_extrusion_keeps_cap_connected():
     stats = {"faces_built": 0, "faces_skipped": 0, "edge_runs_built": 0, "edge_runs_skipped": 0,
              "arcs_built": 0, "make_solids": True, "fit_curved_surfaces": True,
              "face_arcs_built": 0, "cylinders_built": 0, "cones_built": 0, "curved_groups_unfitted": 0}
-    shapes, _ = importSKP._build_own_geometry(defn, SkpModel(root=defn), stats, None)
+    shapes, _ = importer._build_own_geometry(defn, SkpModel(root=defn), stats, None)
     assert stats["curved_groups_unfitted"] == 1 and stats["face_arcs_built"] == 0, stats
     assert stats["solids_built"] == 1 and len(shapes) == 1 and shapes[0].ShapeType == "Solid"
     print("check_unfitted_extrusion_keeps_cap_connected: OK (cap stays polygonal, sews into 1 solid)")
@@ -579,7 +579,7 @@ def check_ellipse_stays_polygon():
     )
     stats = {"faces_built": 0, "faces_skipped": 0, "edge_runs_built": 0, "edge_runs_skipped": 0,
              "arcs_built": 0, "fit_curved_surfaces": True, "face_arcs_built": 0}
-    shapes, _ = importSKP._build_own_geometry(defn, SkpModel(root=defn), stats, None)
+    shapes, _ = importer._build_own_geometry(defn, SkpModel(root=defn), stats, None)
     assert len(shapes) == 1 and stats["face_arcs_built"] == 0, stats
     assert len(shapes[0].Edges) == n and all(isinstance(e.Curve, Part.Line) for e in shapes[0].Edges)
     print("check_ellipse_stays_polygon: OK")
@@ -600,8 +600,8 @@ def check_export_round_trip():
         doc = App.newDocument()
         out_path = os.path.join(FIXTURES_DIR, f"_curved_export_{fixture_name}")
         try:
-            importSKP.import_skp(os.path.join(FIXTURES_DIR, fixture_name), doc, merge=False, curved_surfaces=True)
-            importSKP.export(list(doc.Objects), out_path)
+            importer.import_skp(os.path.join(FIXTURES_DIR, fixture_name), doc, merge=False, curved_surfaces=True)
+            exporter.export(list(doc.Objects), out_path)
             model = openskp.SkpFile.open(out_path).parse()
             assert len(model.root.faces) >= min_faces, (fixture_name, len(model.root.faces))
             holed = sum(1 for f in model.root.faces.values() if len(f.loops) == 2)
@@ -615,7 +615,7 @@ def check_export_round_trip():
 
 def check_preference():
     path = os.path.join(FIXTURES_DIR, "cylinder_2021.skp")
-    params = App.ParamGet(importSKP._PARAM_PATH)
+    params = App.ParamGet(importer._PARAM_PATH)
     try:
         for pref, arg, want_flag, want_cyl in (
             (None, None, False, 0),
@@ -630,8 +630,8 @@ def check_preference():
                 params.SetBool("FitCurvedSurfaces", pref)
             doc = App.newDocument()
             try:
-                importSKP.import_skp(path, doc, merge=True, curved_surfaces=arg)
-                stats = importSKP.last_import_stats
+                importer.import_skp(path, doc, merge=True, curved_surfaces=arg)
+                stats = importer.last_import_stats
                 assert stats["fit_curved_surfaces"] is want_flag, (pref, arg, stats)
                 assert stats["cylinders_built"] == want_cyl, (pref, arg, stats)
             finally:
@@ -644,15 +644,15 @@ def check_preference():
 def check_hierarchy_matches_merged(path):
     doc_m = App.newDocument()
     try:
-        importSKP.import_skp(path, doc_m, merge=True, curved_surfaces=True)
-        sig_m = _signature(_world_shapes(doc_m, importSKP.last_import_stats, True))
+        importer.import_skp(path, doc_m, merge=True, curved_surfaces=True)
+        sig_m = _signature(_world_shapes(doc_m, importer.last_import_stats, True))
     finally:
         App.closeDocument(doc_m.Name)
 
     doc_h = App.newDocument()
     try:
-        importSKP.import_skp(path, doc_h, merge=False, curved_surfaces=True)
-        sig_h = _signature(_world_shapes(doc_h, importSKP.last_import_stats, False))
+        importer.import_skp(path, doc_h, merge=False, curved_surfaces=True)
+        sig_h = _signature(_world_shapes(doc_h, importer.last_import_stats, False))
     finally:
         App.closeDocument(doc_h.Name)
 
