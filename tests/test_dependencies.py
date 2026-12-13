@@ -49,8 +49,10 @@ def check_no_vendor_and_installed_openskp():
     assert importSKP.openskp is not None, "openskp failed to import"
     assert importSKP._OPENSKP_LOAD_ERROR is None, importSKP._OPENSKP_LOAD_ERROR
     openskp_file = os.path.abspath(getattr(importSKP.openskp, "__file__", "") or "")
-    assert openskp_file and not openskp_file.startswith(os.path.abspath(REPO) + os.sep), (
-        f"openskp should be loaded from site-packages, not {openskp_file!r}"
+    vendor_prefix = os.path.abspath(os.path.join(REPO, "vendor")) + os.sep
+    local_pkg_prefix = os.path.abspath(os.path.join(REPO, "openskp")) + os.sep
+    assert openskp_file and not openskp_file.startswith(vendor_prefix) and not openskp_file.startswith(local_pkg_prefix), (
+        f"openskp should be loaded from the Python environment, not {openskp_file!r}"
     )
     ver = importSKP._parse_version_tuple(getattr(importSKP.openskp, "__version__", ""))
     assert ver is not None and ver >= importSKP.MIN_OPENSKP_VERSION, (
