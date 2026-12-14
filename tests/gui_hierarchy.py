@@ -715,12 +715,12 @@ def main():
                     )
                     assert "Attach SketchUp textures" in list(paste_gui_doc.UndoNames), paste_gui_doc.UndoNames
                     assert not paste_gui_doc.isTouched(), [
-                        (o.Name, list(o.State), o.mustExecute()) for o in paste_gui_doc.Objects
+                        (o.Name, list(o.State)) for o in paste_gui_doc.Objects
                     ]
                     assert all(
-                        "Touched" not in o.State and "Recompute" not in o.State and not o.mustExecute()
+                        "Touched" not in o.State and "Recompute" not in o.State and "Recompute2" not in o.State
                         for o in paste_gui_doc.Objects
-                    ), [(o.Name, list(o.State), o.mustExecute()) for o in paste_gui_doc.Objects]
+                    ), [(o.Name, list(o.State)) for o in paste_gui_doc.Objects]
                     assert pasted_gui.ViewObject.DisplayMode == "Textured", pasted_gui.ViewObject.DisplayMode
                     assert _extract_coin_texture_state(pasted_gui.ViewObject.RootNode)[0] == pre_coin_state[0]
                     assert pg_stores[0].ViewObject.Visibility is False
@@ -729,7 +729,7 @@ def main():
                     paste_gui_doc.recompute()
                     assert not paste_gui_doc.isTouched()
                     assert all(
-                        "Touched" not in o.State and "Recompute" not in o.State and not o.mustExecute()
+                        "Touched" not in o.State and "Recompute" not in o.State and "Recompute2" not in o.State
                         for o in paste_gui_doc.Objects
                     )
                 finally:

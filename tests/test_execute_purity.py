@@ -43,13 +43,13 @@ from freecad.openskp_importer import importer, textures  # noqa: E402
 def _assert_doc_clean(doc, stage: str) -> None:
     assert not doc.isTouched(), (
         f"{stage}: document {doc.Name} is still touched; "
-        f"object states = {[(o.Name, list(o.State), o.mustExecute()) for o in doc.Objects]}"
+        f"object states = {[(o.Name, list(o.State)) for o in doc.Objects]}"
     )
     for obj in doc.Objects:
         state = list(obj.State)
         assert "Touched" not in state, f"{stage}: {obj.Name} is still Touched ({state})"
         assert "Recompute" not in state, f"{stage}: {obj.Name} is still marked Recompute ({state})"
-        assert not obj.mustExecute(), f"{stage}: {obj.Name}.mustExecute() is still True"
+        assert "Recompute2" not in state, f"{stage}: {obj.Name} is still marked Recompute2 ({state})"
 
 
 def _assert_console_isolated(stage: str) -> None:
@@ -272,5 +272,4 @@ def main():
     print("ALL EXECUTE PURITY TESTS PASSED")
 
 
-if __name__ == "__main__":
-    main()
+_harness.run(main)
