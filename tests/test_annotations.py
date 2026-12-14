@@ -351,6 +351,17 @@ def check_dimension_planes_and_capilla():
         assert d1.SketchUpDraftOverride == "Span $dim TYP", d1.SketchUpDraftOverride
         assert "304.8 mm" in d1.Label, d1.Label
 
+        # Out-of-plane numerical noise in offset_vector is projected cleanly into plane_n (#56)
+        noisy_dim = importer._tag_dimension(
+            Dimension(text="<>", hidden=False, a=(0.0, 0.0, 0.0), b=(0.0, 0.0, 24.0), offset=0.0),
+            is_vff=False,
+            extra={"offset_vector": (1e-15, 0.0, 6.0)},
+        )
+        p1_mm, p2_mm, dl_mm, pn = importer._dimension_geometry_mm(noisy_dim, None)
+        mid_mm = (p1_mm + p2_mm) * 0.5
+        assert abs(pn.dot((p2_mm - p1_mm).normalize())) <= 1e-9
+        assert abs(pn.dot(dl_mm - mid_mm)) <= 1e-9
+
         # openskp#623 TextEntity contract: EVERY text carries screen_position
         # ((0,0) on placed texts with leader_type == 2, (u,v) on screen texts
         # with leader_type == 0)
