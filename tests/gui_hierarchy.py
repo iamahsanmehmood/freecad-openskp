@@ -676,6 +676,65 @@ def main():
                 re_doc.redo()
                 Gui.updateGui()
 
+                # Review H2 (GUI): paste a textured object into a fresh document WITHOUT a store.
+                # 1) Calling execute() directly before the Qt timer runs must not create a store or
+                #    touch the ViewObject.
+                # 2) Once the Qt event loop runs QTimer.singleShot(0, ...), the observer creates
+                #    OpenSKPTextures inside a transaction, links SketchUpTextureStore, attaches the
+                #    Textured ViewProvider, draws identical Coin textures, and leaves nothing touched
+                #    or marked for recompute — even without calling recompute().
+                from PySide import QtCore
+
+                paste_gui_doc = App.newDocument("GuiPasteNoStore")
+                try:
+                    paste_gui_doc.UndoMode = 1
+                    pasted_gui = paste_gui_doc.copyObject(re_root, False)
+                    assert len(paste_gui_doc.Objects) == 1
+                    assert pasted_gui.SketchUpTextureStore is None
+                    vp_before_exec = getattr(pasted_gui.ViewObject, "Proxy", None)
+                    rb_before_exec = getattr(vp_before_exec, "_rebuild_count", None)
+                    pasted_gui.Proxy.execute(pasted_gui)
+                    assert len(paste_gui_doc.Objects) == 1, "GUI execute() must not create objects"
+                    assert pasted_gui.SketchUpTextureStore is None, "GUI execute() must not link store"
+                    assert getattr(pasted_gui.ViewObject, "Proxy", None) is vp_before_exec, (
+                        "GUI execute() must not swap ViewObject.Proxy"
+                    )
+                    assert getattr(getattr(pasted_gui.ViewObject, "Proxy", None), "_rebuild_count", None) == rb_before_exec, (
+                        "GUI execute() must not rebuild Coin nodes"
+                    )
+
+                    # Let QTimer.singleShot(0, ...) fire in the Qt event loop without calling recompute().
+                    QtCore.QCoreApplication.processEvents()
+                    Gui.updateGui()
+                    QtCore.QCoreApplication.processEvents()
+
+                    pg_stores = [o for o in paste_gui_doc.Objects if getattr(o, "IsSketchUpTextureStore", False)]
+                    assert len(pg_stores) == 1, f"expected observer to create 1 store, got {len(pg_stores)}"
+                    assert pasted_gui.SketchUpTextureStore == pg_stores[0], (
+                        "observer QTimer must attach OpenSKPTextures on cross-doc paste"
+                    )
+                    assert "Attach SketchUp textures" in list(paste_gui_doc.UndoNames), paste_gui_doc.UndoNames
+                    assert not paste_gui_doc.isTouched(), [
+                        (o.Name, list(o.State), o.mustExecute()) for o in paste_gui_doc.Objects
+                    ]
+                    assert all(
+                        "Touched" not in o.State and "Recompute" not in o.State and not o.mustExecute()
+                        for o in paste_gui_doc.Objects
+                    ), [(o.Name, list(o.State), o.mustExecute()) for o in paste_gui_doc.Objects]
+                    assert pasted_gui.ViewObject.DisplayMode == "Textured", pasted_gui.ViewObject.DisplayMode
+                    assert _extract_coin_texture_state(pasted_gui.ViewObject.RootNode)[0] == pre_coin_state[0]
+                    assert pg_stores[0].ViewObject.Visibility is False
+
+                    # A subsequent recompute() must remain a clean no-op with nothing touched.
+                    paste_gui_doc.recompute()
+                    assert not paste_gui_doc.isTouched()
+                    assert all(
+                        "Touched" not in o.State and "Recompute" not in o.State and not o.mustExecute()
+                        for o in paste_gui_doc.Objects
+                    )
+                finally:
+                    App.closeDocument(paste_gui_doc.Name)
+
                 # Review 2 point 4:
                 # (a) First face at 50% alpha (Transparency=50) + second face at 100% alpha keeps 0.5 and 1.0
                 #     (never double-multiplying by 1 - Transparency/100)!
@@ -816,10 +875,17 @@ def main():
 
         # (4) Unlinked pasted object whose material was unknown at first rebuilds to textured when store links later:
         m_store = [o for o in mdoc.Objects if getattr(o, "IsSketchUpTextureStore", False)][0]
+        s_mats, s_blobs = textures._read_store_pack(m_store)
+        s_mats = dict(s_mats)
+        s_blobs = dict(s_blobs.items())
+        one_rec = json.loads(orig_m_uv)["faces"][0]
+        App.closeDocument(mdoc.Name)
+
         late_doc = App.newDocument("LateStoreGui")
         try:
             textures._PROCESS_MAT_CACHE.clear()
             textures._PROCESS_TEX_CACHE.clear()
+            textures._STORE_UNPACK_CACHE.clear()
             fp_late = late_doc.addObject("Part::FeaturePython", "LatePasteObj")
             fp_late.addProperty("App::PropertyLink", "SketchUpTextureStore", "SketchUp", "")
             fp_late.addProperty("App::PropertyString", "SketchUpFaceUVsJSON", "SketchUp", "")
@@ -827,7 +893,6 @@ def main():
                 Part.makePolygon([App.Vector(0, 0, 0), App.Vector(100, 0, 0), App.Vector(100, 100, 0), App.Vector(0, 100, 0), App.Vector(0, 0, 0)]),
                 "Part::FaceMakerSimple",
             )
-            one_rec = json.loads(orig_m_uv)["faces"][0]
             fp_late.SketchUpFaceUVsJSON = json.dumps({"v": 1, "faces": [one_rec]})
             fp_late.Proxy = textures._TexturedObjectProxy(fp_late)
             fp_late.ViewObject.DiffuseColor = [(0.9, 0.16, 0.75, 1.0)]
@@ -836,17 +901,16 @@ def main():
             assert fp_late.ViewObject.Proxy._had_unresolved_textures is True
             assert _count_coin_fsets(fp_late.ViewObject.Proxy.tex_root) >= 1
             assert len(_collect_coin_tex2_nodes(fp_late.ViewObject.Proxy.tex_root)) == 0
-            # Now supply the store pack into late_doc -> must rebuild into textured!
-            s_mats, s_blobs = textures._read_store_pack(m_store)
-            late_s = textures._ensure_document_texture_store(late_doc, dict(s_blobs.items()), s_mats)
+            # Now supply the store pack into late_doc -> observer resolves & rebuilds into textured!
+            late_s = textures._ensure_document_texture_store(late_doc, s_blobs, s_mats)
             textures._notify_texture_store_updated(late_s)
             Gui.updateGui()
             assert fp_late.SketchUpTextureStore == late_s
             assert len(_collect_coin_tex2_nodes(fp_late.ViewObject.Proxy.tex_root)) >= 1
+            late_doc.recompute()
+            assert not late_doc.isTouched()
         finally:
             App.closeDocument(late_doc.Name)
-
-        App.closeDocument(mdoc.Name)
 
         # Review point 5: Mirrored two-sided textured components (textures_mirrored_2017.skp)
         mir_path = os.path.join(TESTS, "fixtures", "textures_mirrored_2017.skp")

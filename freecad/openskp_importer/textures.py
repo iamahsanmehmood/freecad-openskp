@@ -459,6 +459,9 @@ def _clear_doc_texture_caches(doc):
     if doc is not None:
         _DOC_SESSION_IDS.pop(getattr(doc, "Name", "") or "", None)
     _ACTIVE_IMPORT_TEX_CTX_BY_DOC.pop(uid, None)
+    obs = _TEXTURE_DOC_OBSERVER
+    if obs is not None:
+        obs._forget_doc(uid)
     for cache in (
         _STORE_UNPACK_CACHE,
         _DECODED_GL_CACHE,
@@ -1062,47 +1065,98 @@ class _LazyZipBlobMap:
             if val is not None:
                 yield tid, val
 
+def _has_active_transaction(doc):
+    """Returns True if ``doc`` (or FreeCAD globally) already has an open or
+    in-progress undo/redo transaction, so the observer never splits or commits
+    a caller's transaction."""
+    if doc is None:
+        return False
+    for attr in ("HasPendingTransaction", "Transacting"):
+        val = getattr(doc, attr, None)
+        if callable(val):
+            try:
+                val = val()
+            except Exception:
+                val = False
+        if val:
+            return True
+    try:
+        active = App.getActiveTransaction()
+        if active and active[0]:
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _purge_touched(obj):
+    """Clears ``Touched`` / ``Recompute`` state on an object whose ``execute()``
+    is a no-op so observer-driven links leave the document clean."""
+    if obj is None:
+        return
+    purge = getattr(obj, "purgeTouched", None)
+    if callable(purge):
+        try:
+            purge()
+        except Exception:
+            pass
+
+
 def _notify_texture_store_updated(store_fp):
+    """Resolves any unresolved pasted objects in ``store_fp``'s document and
+    refreshes waiting GUI ViewProviders.
+
+    Must only be called outside ``execute()`` and ``onChanged()`` (for example
+    from :class:`_TextureDocumentObserver`)."""
     if store_fp is None:
         return
     doc = getattr(store_fp, "Document", None)
-    uid = _doc_uid(doc) if doc is not None else None
+    if doc is None:
+        return
+    uid = _doc_uid(doc)
     if uid is not None:
         if uid in _ACTIVE_IMPORT_TEX_CTX_BY_DOC:
             return
         _UNRESOLVED_MISSING_KEYS_BY_DOC.pop(uid, None)
-        if _UNRESOLVED_PASTE_OBJS_BY_DOC.get(uid):
-            try:
-                _sync_pasted_textures_for_document(doc)
-            except Exception:
-                pass
+    obs = _TEXTURE_DOC_OBSERVER
+    if obs is not None:
+        obs._flush_doc(doc, force_store_updated=True)
+        return
+    _sync_pasted_textures_for_document(doc, use_transaction=True)
     if App.GuiUp:
         from . import view_providers
 
         view_providers.notify_store_view_providers(store_fp)
 
+
 class _TextureStoreProxy:
     """Document-wide texture store (`OpenSKPTextures`), storing each unique
     texture image's raw bytes once per document in `TexturePack`."""
 
+    def __init__(self, fp=None):
+        _ensure_texture_doc_observer()
+
     def execute(self, fp):
-        _notify_texture_store_updated(fp)
+        """No-op: texture data is stored, not computed."""
+        return None
 
     def onChanged(self, fp, prop):
-        if prop in ("TexturePack", "MaterialsJSON"):
-            _notify_texture_store_updated(fp)
+        """No-op: store updates are observed outside ``onChanged`` by
+        :class:`_TextureDocumentObserver`."""
+        return None
 
     def onDocumentRestored(self, fp):
+        _ensure_texture_doc_observer()
         if App.GuiUp:
             from . import view_providers
 
             view_providers.attach_store_view_provider(fp)
-        _notify_texture_store_updated(fp)
 
     def dumps(self):
         return {}
 
     def loads(self, state):
+        _ensure_texture_doc_observer()
         return None
 
 def _parse_materials_json_dict(raw_mats):
@@ -1311,6 +1365,9 @@ def _ensure_document_texture_store(doc, tex_blobs, mat_entries):
             changed = True
     if changed or not getattr(store, "TexturePack", ""):
         _write_store_pack(store, merged_mats, merged_blobs)
+    uid = _doc_uid(doc)
+    if uid is not None:
+        _UNRESOLVED_MISSING_KEYS_BY_DOC.pop(uid, None)
     return store
 
 def _acquire_import_texture_store(doc, tex_ctx, needed_blobs, needed_mats):
@@ -1350,6 +1407,9 @@ def _finalize_import_texture_store(doc, tex_ctx):
             changed = True
     if changed or not getattr(store, "TexturePack", ""):
         _write_store_pack(store, merged_mats, merged_blobs)
+    uid = _doc_uid(doc)
+    if uid is not None:
+        _UNRESOLVED_MISSING_KEYS_BY_DOC.pop(uid, None)
 
 def _resolve_object_materials_and_blobs(fp):
     """Returns ``(mats_dict, blobs_mapping)`` for a textured ``Part::FeaturePython``
@@ -1475,13 +1535,162 @@ def _initial_side_diffuse_rgba(side_entry, mats_dict, doc_uid=None):
 _TEXTURE_DOC_OBSERVER = None
 
 class _TextureDocumentObserver:
-    """Switches ``"Textured"`` ViewProviders to ``"Flat Lines"`` while writing an
-    ``.FCStd`` archive (restoring ``"Textured"`` immediately after save, even if
-    saving fails, and preserving any non-``"Textured"`` mode chosen by the user),
-    and releases per-object and per-document caches when objects or documents close (#30)."""
+    """Handles document-level texture lifecycle hooks outside ``execute()`` and
+    ``onChanged()``:
+
+    - Resolves pasted textured objects (attaching/creating ``OpenSKPTextures``
+      inside a transaction and installing GUI ViewProviders) via
+      ``slotCreatedObject`` / ``slotChangedObject`` queued onto
+      ``QTimer.singleShot(0, ...)`` in GUI and flushed on
+      ``slotRecomputedDocument`` in headless or synchronous callers.
+    - Switches ``"Textured"`` ViewProviders to ``"Flat Lines"`` while writing
+      an ``.FCStd`` archive (restoring ``"Textured"`` immediately after save,
+      even if saving fails, and preserving any non-``"Textured"`` mode chosen
+      by the user).
+    - Releases per-object and per-document caches when objects or documents
+      close (#30)."""
 
     def __init__(self):
         self._saved_modes = {}  # doc_uid -> (doc_name, [obj_name, ...])
+        self._pending_docs = {}  # doc_uid -> {"doc_name": str, "store_updated": bool, "created_names": set[str]}
+        self._restoring_docs = set()
+        self._flushing_docs = set()
+        self._timer_scheduled = False
+
+    def _forget_doc(self, uid):
+        if uid is None:
+            return
+        self._saved_modes.pop(uid, None)
+        self._pending_docs.pop(uid, None)
+        self._restoring_docs.discard(uid)
+        self._flushing_docs.discard(uid)
+
+    def _queue_doc_sync(self, doc, store_updated=False, obj_name=None):
+        if doc is None:
+            return
+        uid = _doc_uid(doc)
+        if (
+            uid is None
+            or uid in _ACTIVE_IMPORT_TEX_CTX_BY_DOC
+            or uid in self._flushing_docs
+            or uid in self._restoring_docs
+        ):
+            return
+        if getattr(doc, "Restoring", False) or getattr(doc, "Transacting", False):
+            return
+        doc_name = getattr(doc, "Name", "") or ""
+        if not doc_name:
+            return
+        entry = self._pending_docs.get(uid)
+        if entry is None:
+            entry = {
+                "doc_name": doc_name,
+                "store_updated": bool(store_updated),
+                "created_names": set(),
+            }
+            self._pending_docs[uid] = entry
+        else:
+            entry["doc_name"] = doc_name
+            if store_updated:
+                entry["store_updated"] = True
+        if obj_name:
+            entry["created_names"].add(obj_name)
+        if store_updated:
+            _UNRESOLVED_MISSING_KEYS_BY_DOC.pop(uid, None)
+        if App.GuiUp and not self._timer_scheduled:
+            try:
+                from PySide import QtCore
+
+                self._timer_scheduled = True
+                QtCore.QTimer.singleShot(0, self._flush_pending_docs)
+            except Exception:
+                self._timer_scheduled = False
+
+    def _flush_pending_docs(self):
+        self._timer_scheduled = False
+        for uid, entry in list(self._pending_docs.items()):
+            if uid in self._restoring_docs or uid in self._flushing_docs:
+                continue
+            doc_name = entry.get("doc_name") or ""
+            try:
+                doc = App.getDocument(doc_name) if doc_name else None
+            except Exception:
+                doc = None
+            if doc is None or _doc_uid(doc) != uid:
+                self._pending_docs.pop(uid, None)
+                continue
+            if getattr(doc, "Restoring", False) or getattr(doc, "Transacting", False):
+                continue
+            self._flush_doc(doc)
+
+    def _flush_doc(self, doc, force_store_updated=False):
+        if doc is None:
+            return
+        uid = _doc_uid(doc)
+        if (
+            uid is None
+            or uid in _ACTIVE_IMPORT_TEX_CTX_BY_DOC
+            or uid in self._flushing_docs
+            or uid in self._restoring_docs
+        ):
+            return
+        if getattr(doc, "Restoring", False) or getattr(doc, "Transacting", False):
+            return
+        entry = self._pending_docs.pop(uid, None)
+        store_updated = bool(force_store_updated or (entry is not None and entry.get("store_updated")))
+        created_names = set(entry.get("created_names", ())) if entry is not None else set()
+        if store_updated:
+            _UNRESOLVED_MISSING_KEYS_BY_DOC.pop(uid, None)
+
+        self._flushing_docs.add(uid)
+        try:
+            store, linked_objs, store_mutated = _sync_pasted_textures_for_document(doc, use_transaction=True)
+            if App.GuiUp:
+                from . import view_providers
+
+                linked_names = {getattr(o, "Name", "") for o in linked_objs}
+                checked_names = set()
+                candidates = list(linked_objs)
+                for nm in created_names:
+                    try:
+                        co = doc.getObject(nm)
+                    except Exception:
+                        co = None
+                    if co is not None:
+                        candidates.append(co)
+                for obj in candidates:
+                    oname = getattr(obj, "Name", "")
+                    if not oname or oname in checked_names:
+                        continue
+                    checked_names.add(oname)
+                    proxy = getattr(obj, "Proxy", None)
+                    if isinstance(proxy, _TexturedObjectProxy):
+                        vobj = getattr(obj, "ViewObject", None)
+                        vp = getattr(vobj, "Proxy", None) if vobj is not None else None
+                        if not isinstance(vp, view_providers._TexturedViewProviderProxy):
+                            view_providers.ensure_textured_view_provider(obj, on_restore=False)
+                        else:
+                            if oname in linked_names or store_updated or store_mutated:
+                                vp._rebuild_if_needed(obj)
+                            if getattr(vp, "_restored_mode", None) == "Textured":
+                                view_providers.ensure_textured_view_provider(obj, on_restore=True)
+                    elif getattr(obj, "IsSketchUpTextureStore", False):
+                        view_providers.attach_store_view_provider(obj)
+                if store is not None:
+                    view_providers.attach_store_view_provider(store)
+                if store_updated or store_mutated:
+                    stores_to_notify = []
+                    if store is not None:
+                        stores_to_notify.append(store)
+                    else:
+                        for obj in getattr(doc, "Objects", ()) or ():
+                            if getattr(obj, "IsSketchUpTextureStore", False):
+                                stores_to_notify.append(obj)
+                    for st in stores_to_notify:
+                        view_providers.attach_store_view_provider(st)
+                        view_providers.notify_store_view_providers(st)
+        finally:
+            self._flushing_docs.discard(uid)
 
     def _restore_doc_modes(self, uid):
         if not App.GuiUp:
@@ -1489,6 +1698,46 @@ class _TextureDocumentObserver:
         from . import view_providers
 
         view_providers.restore_doc_modes(self, uid)
+
+    def slotCreatedObject(self, obj, *args):
+        if obj is None:
+            return
+        tid = getattr(obj, "TypeId", "")
+        if tid not in ("Part::FeaturePython", "App::FeaturePython"):
+            return
+        doc = getattr(obj, "Document", None)
+        if doc is None:
+            return
+        self._queue_doc_sync(
+            doc,
+            store_updated=(tid == "App::FeaturePython"),
+            obj_name=getattr(obj, "Name", None),
+        )
+
+    def slotChangedObject(self, obj, prop, *args):
+        if prop not in ("TexturePack", "MaterialsJSON", "SketchUpFaceUVsJSON"):
+            return
+        if obj is None:
+            return
+        doc = getattr(obj, "Document", None)
+        if doc is None:
+            return
+        if prop in ("TexturePack", "MaterialsJSON"):
+            if getattr(obj, "IsSketchUpTextureStore", False):
+                self._queue_doc_sync(doc, store_updated=True)
+        elif prop == "SketchUpFaceUVsJSON":
+            if (
+                getattr(obj, "TypeId", "") == "Part::FeaturePython"
+                and getattr(obj, "SketchUpTextureStore", None) is None
+            ):
+                self._queue_doc_sync(doc, store_updated=False, obj_name=getattr(obj, "Name", None))
+
+    def slotRecomputedDocument(self, doc, *args):
+        if doc is None:
+            return
+        uid = _doc_uid(doc)
+        if uid in self._pending_docs:
+            self._flush_doc(doc)
 
     def slotStartSaveDocument(self, doc, *args):
         if not App.GuiUp or doc is None:
@@ -1502,13 +1751,45 @@ class _TextureDocumentObserver:
             return
         self._restore_doc_modes(_doc_uid(doc))
 
-    def slotFinishRestoreDocument(self, doc, *args):
-        if not App.GuiUp or doc is None:
+    def slotStartRestoreDocument(self, doc, *args):
+        if doc is None:
             return
-        for obj in getattr(doc, "Objects", ()):
-            proxy = getattr(obj, "Proxy", None)
-            if isinstance(proxy, _TexturedObjectProxy):
-                proxy._ensure_gui_view_provider(obj, on_restore=True)
+        uid = _doc_uid(doc)
+        if uid is not None:
+            self._restoring_docs.add(uid)
+
+    def slotFinishRestoreDocument(self, doc, *args):
+        if doc is None:
+            return
+        uid = _doc_uid(doc)
+        self._restoring_docs.discard(uid)
+        self._pending_docs.pop(uid, None)
+        has_store = False
+        if App.GuiUp:
+            from . import view_providers
+
+            stores = []
+            for obj in getattr(doc, "Objects", ()):
+                proxy = getattr(obj, "Proxy", None)
+                if isinstance(proxy, _TexturedObjectProxy):
+                    proxy._ensure_gui_view_provider(obj, on_restore=True)
+                elif getattr(obj, "IsSketchUpTextureStore", False):
+                    view_providers.attach_store_view_provider(obj)
+                    stores.append(obj)
+            has_store = bool(stores)
+            for st in stores:
+                view_providers.notify_store_view_providers(st)
+        else:
+            has_store = _find_doc_texture_store_fast(doc) is not None
+        if has_store and _UNRESOLVED_PASTE_OBJS_BY_DOC:
+            try:
+                open_docs = list(App.listDocuments().values())
+            except Exception:
+                open_docs = []
+            for other_doc in open_docs:
+                other_uid = _doc_uid(other_doc)
+                if other_uid is not None and other_uid != uid and _UNRESOLVED_PASTE_OBJS_BY_DOC.get(other_uid):
+                    self._queue_doc_sync(other_doc, store_updated=True)
 
     def slotDeletedObject(self, obj, *args):
         vp_mod = sys.modules.get("freecad.openskp_importer.view_providers")
@@ -1517,7 +1798,7 @@ class _TextureDocumentObserver:
 
     def slotDeletedDocument(self, doc, *args):
         if doc is not None:
-            self._saved_modes.pop(_doc_uid(doc), None)
+            self._forget_doc(_doc_uid(doc))
         _clear_doc_texture_caches(doc)
 
 def _ensure_texture_doc_observer():
@@ -1575,16 +1856,21 @@ def _open_stores_token():
             parts.append((_doc_uid(d), st.Name, getattr(st, "TexturePack", "") or "", len(raw_m), hash(raw_m)))
     return tuple(parts)
 
-def _sync_pasted_textures_for_document(doc):
+def _sync_pasted_textures_for_document(doc, use_transaction=False):
     """Resolves textured materials and image blobs for unlinked pasted
     ``Part::FeaturePython`` objects in ``doc`` in a single batch pass while
     scanning only newly added objects since the last check under the same open
-    store state (avoiding quadratic ``doc.Objects`` rescans on unresolved pastes)."""
+    store state (avoiding quadratic ``doc.Objects`` rescans on unresolved pastes).
+
+    Returns ``(store_or_None, linked_objs, store_mutated)``. When
+    ``use_transaction`` is True and mutations are needed, wraps them in an undo
+    transaction (unless one is already open) and clears ``Touched`` flags on the
+    store and newly linked objects afterwards."""
     if doc is None:
-        return
+        return None, [], False
     doc_uid = _doc_uid(doc)
     if doc_uid is not None and doc_uid in _ACTIVE_IMPORT_TEX_CTX_BY_DOC:
-        return
+        return None, [], False
 
     all_objs = list(getattr(doc, "Objects", ()) or ())
     objs_len = len(all_objs)
@@ -1637,7 +1923,7 @@ def _sync_pasted_textures_for_document(doc):
     if not pending:
         if same_env and doc_uid is not None:
             _UNRESOLVED_MISSING_KEYS_BY_DOC[doc_uid] = (objs_len, existing_store_name, stores_tok, neg_state[3])
-        return
+        return existing_store, [], False
 
     if (
         same_env
@@ -1648,7 +1934,7 @@ def _sync_pasted_textures_for_document(doc):
         if tracked_set is not None:
             for obj, _ in pending:
                 tracked_set.add(obj.Name)
-        return
+        return existing_store, [], False
 
     if existing_store is not None:
         have_mats, have_blobs = _read_store_pack(existing_store)
@@ -1732,24 +2018,87 @@ def _sync_pasted_textures_for_document(doc):
                 stores_tok,
                 prev_miss | still_missing_mks,
             )
-        return
+        return None, [], False
 
-    store = _ensure_document_texture_store(doc, valid_blobs, valid_mats)
-    final_mats, final_blobs = _read_store_pack(store)
-    for obj, mks in pending:
+    need_store_write = (
+        existing_store is None
+        or not getattr(existing_store, "TexturePack", "")
+        or any(mk not in have_mats for mk in valid_mats)
+        or any(tid not in have_blobs for tid in valid_blobs)
+    )
+    has_completable = False
+    for _obj, mks in pending:
         complete = True
         for mk in mks:
-            mv = final_mats.get(mk)
+            mv = valid_mats.get(mk)
+            if not isinstance(mv, dict):
+                mv = have_mats.get(mk)
             tid = mv.get("tex_id") if isinstance(mv, dict) else None
-            if not (isinstance(tid, str) and tid and tid in final_blobs):
+            if not (isinstance(tid, str) and tid and (tid in have_blobs or tid in valid_blobs)):
                 complete = False
                 break
         if complete:
-            obj.SketchUpTextureStore = store
-            if tracked_set is not None:
-                tracked_set.discard(obj.Name)
-        elif tracked_set is not None:
-            tracked_set.add(obj.Name)
+            has_completable = True
+            break
+
+    if not need_store_write and not has_completable:
+        if doc_uid is not None:
+            for obj, _ in pending:
+                tracked_set.add(obj.Name)
+            prev_miss = neg_state[3] if same_env else set()
+            _UNRESOLVED_MISSING_KEYS_BY_DOC[doc_uid] = (
+                objs_len,
+                existing_store_name,
+                stores_tok,
+                prev_miss | still_missing_mks,
+            )
+        return existing_store, [], False
+
+    opened_tx = False
+    if use_transaction and getattr(doc, "UndoMode", 0) and not _has_active_transaction(doc):
+        try:
+            doc.openTransaction("Attach SketchUp textures")
+            opened_tx = True
+        except Exception:
+            opened_tx = False
+
+    linked_objs = []
+    store = existing_store
+    try:
+        if need_store_write:
+            store = _ensure_document_texture_store(doc, valid_blobs, valid_mats)
+        final_mats, final_blobs = _read_store_pack(store)
+        for obj, mks in pending:
+            complete = True
+            for mk in mks:
+                mv = final_mats.get(mk)
+                tid = mv.get("tex_id") if isinstance(mv, dict) else None
+                if not (isinstance(tid, str) and tid and tid in final_blobs):
+                    complete = False
+                    break
+            if complete:
+                obj.SketchUpTextureStore = store
+                linked_objs.append(obj)
+                if tracked_set is not None:
+                    tracked_set.discard(obj.Name)
+            elif tracked_set is not None:
+                tracked_set.add(obj.Name)
+        if opened_tx:
+            doc.commitTransaction()
+            opened_tx = False
+    except Exception:
+        if opened_tx:
+            try:
+                doc.abortTransaction()
+            except Exception:
+                pass
+        raise
+
+    if need_store_write and store is not None:
+        _purge_touched(store)
+    for obj in linked_objs:
+        _purge_touched(obj)
+
     if doc_uid is not None:
         new_len = len(getattr(doc, "Objects", ()) or ())
         new_tok = _open_stores_token()
@@ -1760,6 +2109,8 @@ def _sync_pasted_textures_for_document(doc):
             new_tok,
             (prev_miss | still_missing_mks) if still_missing_mks else set(),
         )
+    return store, linked_objs, need_store_write
+
 
 class _TexturedObjectProxy:
     """Part::FeaturePython proxy preserving exact B-rep ``Shape`` across
@@ -1769,11 +2120,12 @@ class _TexturedObjectProxy:
         _ensure_texture_doc_observer()
 
     def execute(self, fp):
-        _ensure_texture_doc_observer()
-        if getattr(fp, "SketchUpTextureStore", None) is None and getattr(fp, "Document", None) is not None:
-            self._ensure_store_if_cached(fp)
-        if App.GuiUp:
-            self._ensure_gui_view_provider(fp, on_restore=False)
+        """No-op: ``Shape`` is stored, not computed.
+
+        Paste resolution and ViewProvider setup happen in
+        :class:`_TextureDocumentObserver` and :meth:`onDocumentRestored`,
+        never inside ``execute()``."""
+        return None
 
     def onDocumentRestored(self, fp):
         _ensure_texture_doc_observer()
@@ -1790,9 +2142,6 @@ class _TexturedObjectProxy:
         from . import view_providers
 
         view_providers.ensure_textured_view_provider(fp, on_restore=on_restore)
-
-    def _ensure_store_if_cached(self, fp):
-        _sync_pasted_textures_for_document(getattr(fp, "Document", None))
 
     def dumps(self):
         return {}
@@ -1885,3 +2234,6 @@ def _create_geometry_object(
         if len(colors) == len(shape.Faces):
             obj.ViewObject.DiffuseColor = colors
     return obj
+
+
+_ensure_texture_doc_observer()

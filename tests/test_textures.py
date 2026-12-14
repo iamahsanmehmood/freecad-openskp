@@ -938,6 +938,10 @@ def check_persistence_copy_undo_recompute_and_no_addon():
                 pasted = doc2.copyObject(root_tex_obj, False)
                 doc2.recompute()
                 assert pasted.SketchUpTextureStore is not None, "cross-doc paste + recompute must attach OpenSKPTextures"
+                assert not doc2.isTouched(), "cross-doc paste + recompute must leave document untouched"
+                assert all("Touched" not in o.State and "Recompute" not in o.State for o in doc2.Objects), [
+                    (o.Name, list(o.State)) for o in doc2.Objects
+                ]
                 fcstd_paste = os.path.join(tmp, "pasted.FCStd")
                 doc2.saveAs(fcstd_paste)
             finally:
@@ -1652,9 +1656,12 @@ def check_review3_fallbacks_pack_warning_and_paste_scaling():
             fp_u.SketchUpFaceUVsJSON = uv_unknown
             fp_u.Proxy = textures._TexturedObjectProxy(fp_u)
             fp_u.Proxy.execute(fp_u)
+            textures._sync_pasted_textures_for_document(scale_doc)
             created_fps.append(fp_u)
         dt_paste = time.perf_counter() - t0
         assert dt_paste < 2.0, f"300 unresolved pastes took {dt_paste:.2f}s (expected O(N) < 2.0s)"
+        scale_doc.recompute()
+        assert not scale_doc.isTouched(), "unresolved pastes must not leave document touched after recompute"
 
         # Now add the texture store with m_unknown_future_store later -> all 300 objects resolve & link!
         png_b = _make_png_rgba(8, 8, lambda x, y: (40, 180, 220, 255))
