@@ -2840,6 +2840,8 @@ def _aligned_working_plane(p1_mm, p2_mm, plane_n):
     """
     wp = None
     saved = None
+    saved_auto = None
+    has_auto = False
     try:
         import WorkingPlane
 
@@ -2850,6 +2852,9 @@ def _aligned_working_plane(p1_mm, p2_mm, plane_n):
             App.Vector(wp.axis),
             App.Vector(wp.position),
         )
+        has_auto = hasattr(wp, "auto")
+        if has_auto:
+            saved_auto = wp.auto
         n_dir = App.Vector(plane_n)
         if n_dir.Length > 1e-12:
             n_dir.normalize()
@@ -2865,6 +2870,8 @@ def _aligned_working_plane(p1_mm, p2_mm, plane_n):
             v_dir = n_dir.cross(u_dir)
             if v_dir.Length > 1e-9:
                 v_dir.normalize()
+                if has_auto:
+                    wp.auto = False
                 wp.position = App.Vector(p1_mm)
                 wp.axis = n_dir
                 wp.u = u_dir
@@ -2880,6 +2887,8 @@ def _aligned_working_plane(p1_mm, p2_mm, plane_n):
         if wp is not None and saved is not None:
             try:
                 wp.u, wp.v, wp.axis, wp.position = saved
+                if has_auto:
+                    wp.auto = saved_auto
                 if hasattr(wp, "_update_old_plane"):
                     wp._update_old_plane()
             except Exception:

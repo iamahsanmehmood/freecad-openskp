@@ -536,10 +536,11 @@ def main():
         skew_u = (skew_u - skew_n * skew_u.dot(skew_n)).normalize()
         skew_v = skew_n.cross(skew_u).normalize()
         wp_configs = (
-            ("XY", App.Vector(1.0, 0.0, 0.0), App.Vector(0.0, 1.0, 0.0), App.Vector(0.0, 0.0, 1.0)),
-            ("XZ", App.Vector(1.0, 0.0, 0.0), App.Vector(0.0, 0.0, 1.0), App.Vector(0.0, -1.0, 0.0)),
-            ("YZ", App.Vector(0.0, 1.0, 0.0), App.Vector(0.0, 0.0, 1.0), App.Vector(1.0, 0.0, 0.0)),
-            ("skewed", skew_u, skew_v, skew_n),
+            ("XY", False, App.Vector(1.0, 0.0, 0.0), App.Vector(0.0, 1.0, 0.0), App.Vector(0.0, 0.0, 1.0)),
+            ("XZ", False, App.Vector(1.0, 0.0, 0.0), App.Vector(0.0, 0.0, 1.0), App.Vector(0.0, -1.0, 0.0)),
+            ("YZ", False, App.Vector(0.0, 1.0, 0.0), App.Vector(0.0, 0.0, 1.0), App.Vector(1.0, 0.0, 0.0)),
+            ("skewed", False, skew_u, skew_v, skew_n),
+            ("auto_iso", True, None, None, None),
         )
 
         mw = Gui.getMainWindow()
@@ -556,19 +557,35 @@ def main():
 
         DraftVecUtils.getPlaneRotation = _rec_pr2
         try:
-            for wp_label, wp_u, wp_v, wp_axis in wp_configs:
+            for wp_label, wp_is_auto, wp_u, wp_v, wp_axis in wp_configs:
                 for merge_flag in (False, True):
                     dname = f"dims_wp_{wp_label}_{'merged' if merge_flag else 'hier'}"
                     wdoc = App.newDocument(dname)
                     Gui.setActiveDocument(wdoc.Name)
                     Gui.updateGui()
-                    wp = WorkingPlane.get_working_plane(update=False)
-                    wp.u = App.Vector(wp_u)
-                    wp.v = App.Vector(wp_v)
-                    wp.axis = App.Vector(wp_axis)
-                    wp.position = App.Vector(11.0, 22.0, 33.0)
-                    if hasattr(wp, "_update_old_plane"):
-                        wp._update_old_plane()
+                    if wp_is_auto:
+                        av = Gui.getDocument(wdoc.Name).activeView()
+                        av.viewIsometric()
+                        Gui.updateGui()
+                        wp = WorkingPlane.get_working_plane(update=True)
+                        if hasattr(wp, "auto"):
+                            wp.auto = True
+                        wp.auto_align()
+                    else:
+                        wp = WorkingPlane.get_working_plane(update=False)
+                        if hasattr(wp, "auto"):
+                            wp.auto = False
+                        wp.u = App.Vector(wp_u)
+                        wp.v = App.Vector(wp_v)
+                        wp.axis = App.Vector(wp_axis)
+                        wp.position = App.Vector(11.0, 22.0, 33.0)
+                        if hasattr(wp, "_update_old_plane"):
+                            wp._update_old_plane()
+                    want_u = App.Vector(wp.u)
+                    want_v = App.Vector(wp.v)
+                    want_axis = App.Vector(wp.axis)
+                    want_pos = App.Vector(wp.position)
+                    want_auto = getattr(wp, "auto", None)
                     report_before = report_widget.toPlainText() if report_widget is not None else ""
 
                     importer.import_skp(dim_skp_path, wdoc, merge=merge_flag, annotations=True)
@@ -582,10 +599,12 @@ def main():
 
                     # Verify working plane was restored verbatim after import.
                     wp_after = WorkingPlane.get_working_plane(update=False)
-                    assert (wp_after.axis - wp_axis).Length <= 1e-6, (wp_label, tuple(wp_after.axis), tuple(wp_axis))
-                    assert (wp_after.u - wp_u).Length <= 1e-6, (wp_label, tuple(wp_after.u), tuple(wp_u))
-                    assert (wp_after.v - wp_v).Length <= 1e-6, (wp_label, tuple(wp_after.v), tuple(wp_v))
-                    assert (wp_after.position - App.Vector(11.0, 22.0, 33.0)).Length <= 1e-6
+                    assert (wp_after.axis - want_axis).Length <= 1e-6, (wp_label, tuple(wp_after.axis), tuple(want_axis))
+                    assert (wp_after.u - want_u).Length <= 1e-6, (wp_label, tuple(wp_after.u), tuple(want_u))
+                    assert (wp_after.v - want_v).Length <= 1e-6, (wp_label, tuple(wp_after.v), tuple(want_v))
+                    assert (wp_after.position - want_pos).Length <= 1e-6, (wp_label, tuple(wp_after.position), tuple(want_pos))
+                    if want_auto is not None:
+                        assert getattr(wp_after, "auto", None) == want_auto, (wp_label, getattr(wp_after, "auto", None), want_auto)
 
                     # Verify counts and geometry: 6 root + 4 definition + 4 sheared copy (hierarchy)
                     # or 6 + 6*4 = 30 (merged).
