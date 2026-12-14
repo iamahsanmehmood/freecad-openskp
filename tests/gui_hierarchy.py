@@ -474,6 +474,175 @@ def main():
             "no Draft drawing failures (#56)"
         )
 
+        # Writer-built model with dimensions in all three axis directions and slanted
+        # ones inside rotated and mirrored components, imported under XY, XZ, YZ, and
+        # skewed working planes (#56): assert 0 Draft/Report-view exceptions and that
+        # every working plane is restored verbatim after import.
+        import math
+        import openskp
+        import WorkingPlane
+        from PySide import QtWidgets
+
+        def _rot_z_x_m3(deg_z, deg_x):
+            cz, sz = math.cos(math.radians(deg_z)), math.sin(math.radians(deg_z))
+            cx, sx = math.cos(math.radians(deg_x)), math.sin(math.radians(deg_x))
+            # Rz(deg_z) @ Rx(deg_x), row-major 3x3
+            return (
+                cz, -sz * cx, sz * sx,
+                sz, cz * cx, -cz * sx,
+                0.0, sx, cx,
+            )
+
+        def _mat3_mul(a, b):
+            return tuple(
+                a[r * 3 + 0] * b[0 * 3 + c] + a[r * 3 + 1] * b[1 * 3 + c] + a[r * 3 + 2] * b[2 * 3 + c]
+                for r in range(3)
+                for c in range(3)
+            )
+
+        dim_skp_path = os.path.join(OUT, "dims_all_axes_and_components.skp")
+        b_dim = openskp.create()
+        with b_dim.add_component_definition("DimFrame") as df:
+            df.add_face([(0, 0, 0), (12, 0, 0), (12, 8, 0), (0, 8, 0)])
+            df.add_dimension((0, 0, 0), (12, 0, 0), offset_vector=(0, 4, 0))
+            df.add_dimension((0, 0, 0), (0, 8, 0), offset_vector=(4, 0, 0))
+            df.add_dimension((0, 0, 0), (0, 0, 16), offset_vector=(4, 0, 0))
+            df.add_dimension((0, 0, 0), (12, 8, 10), offset_vector=(-3, 4, 2))
+        # Root geometry + dimensions along X, Y, Z, plus slanted 3D diagonals (with offsets & epsilon tilt)
+        b_dim.add_face([(0, 0, 0), (30, 0, 0), (30, 20, 0), (0, 20, 0)])
+        b_dim.add_dimension((0, 0, 0), (30, 0, 0), offset_vector=(0, -6, 0))
+        b_dim.add_dimension((0, 0, 0), (0, 20, 0), offset_vector=(-6, 0, 0))
+        b_dim.add_dimension((0, 0, 0), (0, 0, 24), offset_vector=(6, 0, 0))
+        b_dim.add_dimension((0, 0, 0), (1e-15, 0, 24), offset_vector=(0, 6, 1e-15))
+        b_dim.add_dimension((0, 0, 0), (20, 15, 12), offset_vector=(-4, 5, 3))
+        b_dim.add_dimension((30, 0, 0), (0, 20, 18), offset_vector=(0, 0, 6))
+        b_dim.add_instance(df, name="FrameIdentity", translation=(50, 0, 0))
+        b_dim.add_instance(df, name="FrameRotated", translation=(90, 0, 0), matrix3x3=_rot_z_x_m3(30.0, 25.0))
+        b_dim.add_instance(df, name="FrameRot90X", translation=(130, 0, 0), matrix3x3=_rot_z_x_m3(0.0, 90.0))
+        b_dim.add_instance(df, name="FrameMirrored", translation=(50, 40, 0), matrix3x3=(-1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0))
+        mir_rot = _mat3_mul((-1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0), _rot_z_x_m3(37.0, 41.0))
+        b_dim.add_instance(df, name="FrameMirroredRotated", translation=(90, 40, 0), matrix3x3=mir_rot)
+        b_dim.add_instance(
+            df,
+            name="FrameSheared",
+            translation=(130, 40, 0),
+            matrix3x3=(1.0, 0.35, 0.0, 0.0, 1.0, 0.25, 0.0, 0.0, 1.0),
+        )
+        with open(dim_skp_path, "wb") as fh:
+            fh.write(b_dim.to_bytes())
+
+        skew_n = App.Vector(1.0, 2.0, 3.0).normalize()
+        skew_u = App.Vector(1.0, 0.0, 0.0)
+        skew_u = (skew_u - skew_n * skew_u.dot(skew_n)).normalize()
+        skew_v = skew_n.cross(skew_u).normalize()
+        wp_configs = (
+            ("XY", False, App.Vector(1.0, 0.0, 0.0), App.Vector(0.0, 1.0, 0.0), App.Vector(0.0, 0.0, 1.0)),
+            ("XZ", False, App.Vector(1.0, 0.0, 0.0), App.Vector(0.0, 0.0, 1.0), App.Vector(0.0, -1.0, 0.0)),
+            ("YZ", False, App.Vector(0.0, 1.0, 0.0), App.Vector(0.0, 0.0, 1.0), App.Vector(1.0, 0.0, 0.0)),
+            ("skewed", False, skew_u, skew_v, skew_n),
+            ("auto_iso", True, None, None, None),
+        )
+
+        mw = Gui.getMainWindow()
+        report_widget = mw.findChild(QtWidgets.QTextEdit, "Report view") if mw is not None else None
+        wp_plane_failures = []
+        orig_pr2 = DraftVecUtils.getPlaneRotation
+
+        def _rec_pr2(*args, **kwargs):
+            try:
+                return orig_pr2(*args, **kwargs)
+            except Exception as exc:
+                wp_plane_failures.append(repr(exc))
+                raise
+
+        DraftVecUtils.getPlaneRotation = _rec_pr2
+        try:
+            for wp_label, wp_is_auto, wp_u, wp_v, wp_axis in wp_configs:
+                for merge_flag in (False, True):
+                    dname = f"dims_wp_{wp_label}_{'merged' if merge_flag else 'hier'}"
+                    wdoc = App.newDocument(dname)
+                    Gui.setActiveDocument(wdoc.Name)
+                    Gui.updateGui()
+                    if wp_is_auto:
+                        av = Gui.getDocument(wdoc.Name).activeView()
+                        av.viewIsometric()
+                        Gui.updateGui()
+                        wp = WorkingPlane.get_working_plane(update=True)
+                        if hasattr(wp, "auto"):
+                            wp.auto = True
+                        wp.auto_align()
+                    else:
+                        wp = WorkingPlane.get_working_plane(update=False)
+                        if hasattr(wp, "auto"):
+                            wp.auto = False
+                        wp.u = App.Vector(wp_u)
+                        wp.v = App.Vector(wp_v)
+                        wp.axis = App.Vector(wp_axis)
+                        wp.position = App.Vector(11.0, 22.0, 33.0)
+                        if hasattr(wp, "_update_old_plane"):
+                            wp._update_old_plane()
+                    want_u = App.Vector(wp.u)
+                    want_v = App.Vector(wp.v)
+                    want_axis = App.Vector(wp.axis)
+                    want_pos = App.Vector(wp.position)
+                    want_auto = getattr(wp, "auto", None)
+                    report_before = report_widget.toPlainText() if report_widget is not None else ""
+
+                    importer.import_skp(dim_skp_path, wdoc, merge=merge_flag, annotations=True)
+                    wstats = importer.last_import_stats
+                    Gui.updateGui()
+                    for obj in wdoc.Objects:
+                        if getattr(obj, "SketchUpAnnotationKind", "") == "linear_dimension":
+                            obj.touch()
+                    wdoc.recompute()
+                    Gui.updateGui()
+
+                    # Verify working plane was restored verbatim after import.
+                    wp_after = WorkingPlane.get_working_plane(update=False)
+                    assert (wp_after.axis - want_axis).Length <= 1e-6, (wp_label, tuple(wp_after.axis), tuple(want_axis))
+                    assert (wp_after.u - want_u).Length <= 1e-6, (wp_label, tuple(wp_after.u), tuple(want_u))
+                    assert (wp_after.v - want_v).Length <= 1e-6, (wp_label, tuple(wp_after.v), tuple(want_v))
+                    assert (wp_after.position - want_pos).Length <= 1e-6, (wp_label, tuple(wp_after.position), tuple(want_pos))
+                    if want_auto is not None:
+                        assert getattr(wp_after, "auto", None) == want_auto, (wp_label, getattr(wp_after, "auto", None), want_auto)
+
+                    # Verify counts and geometry: 6 root + 4 definition + 4 sheared copy (hierarchy)
+                    # or 6 + 6*4 = 30 (merged).
+                    want_dims = 30 if merge_flag else 14
+                    assert wstats["dimensions_built"] == want_dims, (wp_label, merge_flag, wstats)
+                    assert wstats["annotation_failures"] == 0, (wp_label, merge_flag, wstats)
+                    dim_objs = [
+                        o for o in wdoc.Objects if getattr(o, "SketchUpAnnotationKind", "") == "linear_dimension"
+                    ]
+                    assert len(dim_objs) == want_dims, (wp_label, merge_flag, len(dim_objs))
+                    for dobj in dim_objs:
+                        seg_u = App.Vector(dobj.End - dobj.Start).normalize()
+                        assert abs(dobj.Normal.Length - 1.0) <= 1e-6, (wp_label, dobj.Name, tuple(dobj.Normal))
+                        assert abs(dobj.Normal.dot(seg_u)) <= 1e-6, (wp_label, dobj.Name, tuple(dobj.Normal), tuple(seg_u))
+                        mid = (dobj.Start + dobj.End) * 0.5
+                        off_v = dobj.Dimline - mid
+                        if off_v.Length > 1e-6:
+                            assert abs(dobj.Normal.dot(off_v.normalize())) <= 1e-6, (
+                                wp_label, dobj.Name, tuple(dobj.Normal), tuple(off_v)
+                            )
+
+                    if report_widget is not None:
+                        report_after = report_widget.toPlainText()
+                        added_report = report_after[len(report_before):]
+                        for bad_tok in ("Cannot normalize", "pyException", "Traceback (most recent call last)"):
+                            assert bad_tok not in added_report, (
+                                f"Report view error under WP={wp_label} merge={merge_flag}: {added_report!r}"
+                            )
+                    App.closeDocument(wdoc.Name)
+                    Gui.updateGui()
+        finally:
+            DraftVecUtils.getPlaneRotation = orig_pr2
+        assert not wp_plane_failures, f"Draft getPlaneRotation failed under non-XY WP: {wp_plane_failures[:3]}"
+        lines.append(
+            "dimensions across XY/XZ/YZ/skewed working planes (all 3 axes + slanted + rotated/mirrored "
+            "components, hierarchy & merged): 0 Report-view/Draft errors (#56)"
+        )
+
         # Close earlier test documents before #30 textured-material checks so MDI focus and memory stay clean.
         for prev_dname in list(App.listDocuments()):
             App.closeDocument(prev_dname)
