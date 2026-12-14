@@ -2738,10 +2738,11 @@ def _draft_dimension_label(raw_text, dist_mm):
     return stripped
 
 def _cleanup_new_orphans(doc, before_names):
-    for orphan in list(doc.Objects):
-        if orphan.Name not in before_names:
+    for orphan in reversed(list(doc.Objects)):
+        name = orphan.Name
+        if name not in before_names and doc.getObject(name) is not None:
             try:
-                doc.removeObject(orphan.Name)
+                doc.removeObject(name)
             except Exception:
                 pass
 
@@ -3950,6 +3951,7 @@ def _import_skp_impl(
 
     doc_name = doc.Name
     doc_uid = _doc_uid(doc)
+    before_names = {o.Name for o in doc.Objects}
 
     t0 = time.time()
     stats = {
@@ -4078,6 +4080,10 @@ def _import_skp_impl(
                     App.closeDocument(doc_name)
             except Exception:
                 pass
+        else:
+            # Fallback for documents with UndoMode == 0 (e.g. headless freecadcmd
+            # or user-disabled undo), where abortTransaction() is a no-op.
+            _cleanup_new_orphans(doc, before_names)
         raise
     finally:
         tex_ctx_rem = stats.pop("_tex_ctx", None)

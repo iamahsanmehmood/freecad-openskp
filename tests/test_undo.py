@@ -170,6 +170,32 @@ def check_failed_import_aborts_transaction_cleanly():
         importer._import_merged = orig_merged
         App.closeDocument(doc_m.Name)
 
+    # 2c. Document with UndoMode == 0 (headless default): fallback cleanup still removes all half-built objects
+    doc_u0 = App.newDocument("AbortUndoOff")
+    orig_place_u0 = importer._HierarchyImport._place
+    try:
+        doc_u0.UndoMode = 0
+        doc_u0.addObject("Part::Box", "ExistingBox")
+
+        def _boom_u0(self_hi, inst, inh_m, vis):
+            res = orig_place_u0(self_hi, inst, inh_m, vis)
+            if self_hi.stats.get("textured_objects", 0) >= 1:
+                raise RuntimeError("simulated mid-import failure with UndoMode=0")
+            return res
+
+        importer._HierarchyImport._place = _boom_u0
+        raised = False
+        try:
+            importer.import_skp(tex_skp, doc_u0, merge=False, textures=True)
+        except RuntimeError:
+            raised = True
+        assert raised
+        assert not textures._ACTIVE_IMPORT_TEX_CTX_BY_DOC
+        assert [o.Name for o in doc_u0.Objects] == ["ExistingBox"], [o.Name for o in doc_u0.Objects]
+    finally:
+        importer._HierarchyImport._place = orig_place_u0
+        App.closeDocument(doc_u0.Name)
+
     print("check_failed_import_aborts_transaction_cleanly: OK")
 
 
@@ -241,13 +267,15 @@ def check_open_and_insert_leave_no_empty_doc_on_failure():
     finally:
         importer._HierarchyImport._place = orig_place
 
-    # 3d. Successful open() creates the named document with a single undo step.
+    # 3d. Successful open() creates the named document cleanly.
     opened = importer.open(tex_skp)
     try:
         assert opened is not None
         assert opened.Label == "textures_uv_2017"
         assert len(opened.Objects) >= 1
-        assert opened.UndoNames and opened.UndoNames[0] == "Import SketchUp", opened.UndoNames
+        assert not opened.isTouched()
+        if getattr(opened, "UndoMode", 0):
+            assert opened.UndoNames and opened.UndoNames[0] == "Import SketchUp", opened.UndoNames
     finally:
         App.closeDocument(opened.Name)
 
