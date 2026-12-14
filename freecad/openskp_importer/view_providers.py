@@ -977,6 +977,7 @@ def ensure_textured_view_provider(fp, on_restore=False):
         if on_restore:
             want_mode = getattr(vp, "_restored_mode", None)
             if want_mode == "Textured":
+                vp._restored_mode = None
                 vp._switching_for_save = True
                 try:
                     vobj.DisplayMode = "Textured"

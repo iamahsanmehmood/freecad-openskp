@@ -77,6 +77,9 @@ jobs:
           git fetch origin a7544128e7f02476cfb0781029dc72001bf9003e --depth=1
           ${{ steps.locate.outputs.freecadcmd }} tests/test_textures.py
 
+      - name: Run execute/onChanged purity and observer paste tests
+        run: ${{ steps.locate.outputs.freecadcmd }} tests/test_execute_purity.py
+
       - name: Run import tests
         run: ${{ steps.locate.outputs.freecadcmd }} tests/test_import.py
 
