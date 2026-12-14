@@ -49,6 +49,19 @@ def check_manifest_and_layout(addon_dir: str) -> None:
     assert re.match(r"^\d+\.\d+\.\d+", version), f"invalid semver <version>{version!r}</version>"
     date_str = find_one("date").text.strip()
     assert re.match(r"^\d{4}[-.]\d{2}[-.]\d{2}$", date_str), f"invalid <date>{date_str!r}</date>"
+
+    changelog_path = os.path.join(addon_dir, "CHANGELOG.md")
+    assert os.path.isfile(changelog_path), f"missing {changelog_path}"
+    with open(changelog_path, encoding="utf-8") as fh:
+        changelog_text = fh.read()
+    m_rel = re.search(r"^##\s+\[(\d+\.\d+\.\d+[^\]]*)\]\s*-\s*(\d{4}-\d{2}-\d{2})\s*$", changelog_text, re.M)
+    assert m_rel is not None, "no released version heading '## [X.Y.Z] - YYYY-MM-DD' found in CHANGELOG.md"
+    assert version == m_rel.group(1), (
+        f"package.xml <version>{version}</version> does not match newest CHANGELOG.md release {m_rel.group(1)!r}"
+    )
+    assert date_str == m_rel.group(2), (
+        f"package.xml <date>{date_str}</date> does not match newest CHANGELOG.md release date {m_rel.group(2)!r}"
+    )
     find_one("description")
 
     maint = find_one("maintainer")
@@ -85,7 +98,7 @@ def check_manifest_and_layout(addon_dir: str) -> None:
     assert os.path.getsize(icon_path) <= 16 * 1024, f"icon {icon_rel!r} exceeds 16 KiB"
 
     assert find_one("freecadmin").text.strip() == "1.1.0"
-    assert re.match(r"^3\.\d+", find_one("pythonmin").text.strip())
+    assert find_one("pythonmin").text.strip() == "3.11"
 
     dep_elements = {
         (d.attrib.get("type", "automatic"), (d.text or "").strip()): d

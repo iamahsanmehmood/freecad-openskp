@@ -7,11 +7,7 @@ parameters keep working. A value equal to its default is not stored (see
 ``freecad.openskp_importer.importer.set_bool_preference``).
 """
 import FreeCAD as App
-
-try:
-    from PySide import QtWidgets
-except ImportError:  # FreeCAD's PySide shim before QtWidgets was exposed
-    from PySide import QtGui as QtWidgets
+from PySide import QtWidgets
 
 # MergeOnImport: not stored = decide by the size of the model.
 MERGE_CHOICES = (

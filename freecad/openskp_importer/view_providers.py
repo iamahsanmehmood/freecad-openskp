@@ -298,8 +298,8 @@ class _TexturedViewProviderProxy:
             if not self._switching_for_save:
                 try:
                     self._user_display_mode = str(vobj.DisplayMode)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    App.Console.PrintLog(f"openskp: could not read DisplayMode in onChanged: {exc}\n")
         elif prop in ("DiffuseColor", "ShapeAppearance", "ShapeColor", "LineColor", "LineWidth", "Transparency"):
             fp = getattr(vobj, "Object", None)
             if fp is not None:
@@ -422,8 +422,8 @@ class _TexturedViewProviderProxy:
                             _safe_float(lc_v[1], 0.12),
                             _safe_float(lc_v[2], 0.12),
                         )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    App.Console.PrintLog(f"openskp: could not read ViewObject.LineColor: {exc}\n")
                 try:
                     line_w = _safe_float(getattr(vobj, "LineWidth", 0.0) or 0.0, 0.0)
                 except Exception:
@@ -525,7 +525,7 @@ class _TexturedViewProviderProxy:
                                 )
                             )
                             base = len(tb["pts"])
-                            for v, vn_i in zip(verts_mm, verts_nrms):
+                            for v, vn_i in zip(verts_mm, verts_nrms, strict=True):
                                 tb["pts"].append((v.x, v.y, v.z))
                                 tb["nrms"].append(vn_i)
                                 p_in = _apply_m12(inv_m12, (v.x / INCH_TO_MM, v.y / INCH_TO_MM, v.z / INCH_TO_MM))
@@ -581,7 +581,7 @@ class _TexturedViewProviderProxy:
             has_dc_list = len(cur_dc) == len(brep_faces)
             has_single_dc = len(cur_dc) == 1 and len(brep_faces) >= 1
 
-            for f_idx0, (bf, rec) in enumerate(zip(brep_faces, face_records)):
+            for f_idx0, (bf, rec) in enumerate(zip(brep_faces, face_records, strict=True)):
                 face_1based = f_idx0 + 1
                 front_e, back_e = rec[0], rec[1]
                 flipped = 1 if (rec[2] is True or rec[2] == 1) else 0
@@ -589,7 +589,8 @@ class _TexturedViewProviderProxy:
                     diag = max(1.0, bf.BoundBox.DiagonalLength)
                     tol = max(0.05, 0.004 * diag)
                     verts_mm, raw_tris = bf.tessellate(tol)
-                except Exception:
+                except Exception as exc:
+                    App.Console.PrintLog(f"openskp: failed to tessellate face {face_1based} for textured display: {exc}\n")
                     continue
                 if not verts_mm or not raw_tris:
                     continue
@@ -868,7 +869,8 @@ class _TexturedViewProviderProxy:
                                 line_idx.extend(range(base, base + len(pts_e)))
                                 line_idx.append(-1)
                                 edge_1based_map.append(e_idx0 + 1)
-                    except Exception:
+                    except Exception as exc:
+                        App.Console.PrintLog(f"openskp: failed to discretize edge {e_idx0 + 1} for textured display: {exc}\n")
                         continue
                 if line_pts and line_idx:
                     lsep = coin.SoSeparator()
@@ -914,8 +916,8 @@ def attach_store_view_provider(store_fp):
     if hasattr(vobj, "ShowInTree"):
         try:
             vobj.ShowInTree = False
-        except Exception:
-            pass
+        except Exception as exc:
+            App.Console.PrintLog(f"openskp: could not hide texture store from tree view: {exc}\n")
 
 
 def notify_store_view_providers(store_fp):
@@ -942,8 +944,8 @@ def attach_textured_view_provider(obj, colors):
     _TexturedViewProviderProxy(vobj)
     try:
         vobj.DisplayMode = "Textured"
-    except Exception:
-        pass
+    except Exception as exc:
+        App.Console.PrintLog(f"openskp: could not activate Textured display mode: {exc}\n")
 
 
 def ensure_textured_view_provider(fp, on_restore=False):
@@ -965,13 +967,13 @@ def ensure_textured_view_provider(fp, on_restore=False):
                 restored_colors = [_initial_side_diffuse_rgba(r[0], mats_dict, doc_uid=doc_uid) for r in recs]
                 try:
                     vobj.DiffuseColor = restored_colors
-                except Exception:
-                    pass
+                except Exception as exc:
+                    App.Console.PrintLog(f"openskp: could not restore DiffuseColor on textured ViewObject: {exc}\n")
         _TexturedViewProviderProxy(vobj)
         try:
             vobj.DisplayMode = "Textured"
-        except Exception:
-            pass
+        except Exception as exc:
+            App.Console.PrintLog(f"openskp: could not set Textured display mode on ViewObject: {exc}\n")
     else:
         vp._rebuild_if_needed(fp)
         if on_restore:
@@ -981,8 +983,8 @@ def ensure_textured_view_provider(fp, on_restore=False):
                 vp._switching_for_save = True
                 try:
                     vobj.DisplayMode = "Textured"
-                except Exception:
-                    pass
+                except Exception as exc:
+                    App.Console.PrintLog(f"openskp: could not restore Textured display mode: {exc}\n")
                 finally:
                     vp._switching_for_save = False
 
@@ -1007,15 +1009,21 @@ def restore_doc_modes(observer, uid):
             vp._switching_for_save = True
             try:
                 vobj.DisplayMode = "Textured"
-            except Exception:
-                pass
+            except Exception as exc:
+                App.Console.PrintLog(f"openskp: could not restore Textured display mode after save: {exc}\n")
             finally:
                 vp._switching_for_save = False
 
 
 def handle_start_save_document(observer, doc):
     """Switches ``"Textured"`` ViewProviders to ``"Flat Lines"`` during save so
-    saved ``.FCStd`` files open cleanly without the add-on installed."""
+    saved ``.FCStd`` files store a standard FreeCAD display mode and open
+    cleanly without the add-on installed.
+
+    Normal saves restore ``"Textured"`` in ``slotFinishSaveDocument``; a failed
+    or aborted save relies on the zero-delay ``QTimer.singleShot`` callback
+    scheduled below to restore the user's display mode on the next event-loop
+    turn."""
     uid = _doc_uid(doc)
     switched = []
     for obj in getattr(doc, "Objects", ()):
@@ -1033,16 +1041,17 @@ def handle_start_save_document(observer, doc):
                     switched.append(obj.Name)
                 else:
                     vp._user_display_mode = str(vobj.DisplayMode)
-            except Exception:
-                pass
+            except Exception as exc:
+                App.Console.PrintLog(f"openskp: could not switch DisplayMode for save on {obj.Name}: {exc}\n")
     if switched:
         observer._saved_modes[uid] = (doc.Name, switched)
         try:
             from PySide import QtCore
 
+            # Also acts as fallback restoration if saving fails before slotFinishSaveDocument fires.
             QtCore.QTimer.singleShot(0, lambda u=uid: observer._restore_doc_modes(u))
-        except Exception:
-            pass
+        except Exception as exc:
+            App.Console.PrintLog(f"openskp: could not schedule post-save display-mode restore timer: {exc}\n")
 
 
 def handle_deleted_object(obj):
