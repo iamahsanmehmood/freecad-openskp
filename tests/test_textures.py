@@ -999,10 +999,9 @@ def check_persistence_copy_undo_recompute_and_no_addon():
         finally:
             App.closeDocument(reopened.Name)
 
-        # Mid-import failure/cancel (#43 review 2 point 6): objects already built keep their TexturePack!
+        # Mid-import failure/cancel (M1): abortTransaction rolls back all half-built objects & store!
         orig_place = importer._HierarchyImport._place
         cancel_doc = App.newDocument("PartialImportCancel")
-        cancel_fcstd = os.path.join(tmp, "partial_cancel.FCStd")
         try:
             def _abort_second_place(self_hi, inst, inh_m, vis):
                 res = orig_place(self_hi, inst, inh_m, vis)
@@ -1021,24 +1020,10 @@ def check_persistence_copy_undo_recompute_and_no_addon():
                 raised_cancel = True
             assert raised_cancel
             assert not textures._ACTIVE_IMPORT_TEX_CTX_BY_DOC
-            c_stores = [o for o in cancel_doc.Objects if getattr(o, "IsSketchUpTextureStore", False)]
-            assert len(c_stores) == 1 and os.path.isfile(c_stores[0].TexturePack)
-            cancel_doc.saveAs(cancel_fcstd)
+            assert len(cancel_doc.Objects) == 0, [o.Name for o in cancel_doc.Objects]
         finally:
             importer._HierarchyImport._place = orig_place
             App.closeDocument(cancel_doc.Name)
-
-        textures._PROCESS_TEX_CACHE.clear()
-        textures._PROCESS_MAT_CACHE.clear()
-        textures._STORE_UNPACK_CACHE.clear()
-        re_cancel = App.openDocument(cancel_fcstd)
-        try:
-            c_fps = [o for o in re_cancel.Objects if o.TypeId == "Part::FeaturePython"]
-            assert len(c_fps) >= 1
-            c_mats, c_blobs = textures._resolve_object_materials_and_blobs(c_fps[0])
-            assert len(c_mats) >= 1 and len(c_blobs) >= 1
-        finally:
-            App.closeDocument(re_cancel.Name)
 
         # Cross-document paste > 32 MB cache (#43 review 2 point 8):
         # 40 x 1 MB textures (40 MB > 32 MB cache) across 4 objects pasted into another doc ->

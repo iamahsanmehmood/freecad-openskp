@@ -119,6 +119,7 @@ from .textures import (
     _create_geometry_object,
     _doc_uid,
     _finalize_import_texture_store,
+    _has_active_transaction,
     _material_rgba,
     _prepare_model_textures,
     _reorient_uv_record_for_face,
@@ -2737,10 +2738,11 @@ def _draft_dimension_label(raw_text, dist_mm):
     return stripped
 
 def _cleanup_new_orphans(doc, before_names):
-    for orphan in list(doc.Objects):
-        if orphan.Name not in before_names:
+    for orphan in reversed(list(doc.Objects)):
+        name = orphan.Name
+        if name not in before_names and doc.getObject(name) is not None:
             try:
-                doc.removeObject(orphan.Name)
+                doc.removeObject(name)
             except Exception:
                 pass
 
@@ -3841,12 +3843,34 @@ def import_skp(
     under headless freecadcmd (the colours are in ``last_import_stats``
     either way).
     """
+    return _import_skp_impl(
+        filepath,
+        doc=doc,
+        merge=merge,
+        solids=solids,
+        assemblies=assemblies,
+        curved_surfaces=curved_surfaces,
+        annotations=annotations,
+        textures=textures,
+        create_doc_name=None,
+    )
+
+
+def _import_skp_impl(
+    filepath,
+    doc=None,
+    merge=None,
+    solids=None,
+    assemblies=None,
+    curved_surfaces=None,
+    annotations=None,
+    textures=None,
+    create_doc_name=None,
+):
     global last_import_stats
 
     openskp_mod = _require_openskp()
 
-    if doc is None:
-        doc = App.ActiveDocument or App.newDocument("SketchUpImport")
     if solids is None:
         solids = _bool_preference("MakeSolids")
     if assemblies is None:
@@ -3858,6 +3882,8 @@ def import_skp(
     if textures is None:
         textures = _bool_preference("ImportTextures")
 
+    # Parse before creating a new document or opening an undo transaction so a
+    # damaged or missing file leaves no empty document behind.
     print(f"openskp: parsing {os.path.basename(filepath)} "
           "(can take a while for a large file - this is real work, not a hang)...")
     t0 = time.time()
@@ -3912,6 +3938,21 @@ def import_skp(
         )
     print(f"openskp: parsed in {time.time() - t0:.1f}s, building geometry...")
 
+    created_doc = False
+    if create_doc_name is not None:
+        doc = App.newDocument(create_doc_name)
+        doc.Label = create_doc_name
+        created_doc = True
+    elif doc is None:
+        doc = App.ActiveDocument
+        if doc is None:
+            doc = App.newDocument("SketchUpImport")
+            created_doc = True
+
+    doc_name = doc.Name
+    doc_uid = _doc_uid(doc)
+    before_names = {o.Name for o in doc.Objects}
+
     t0 = time.time()
     stats = {
         "faces_built": 0, "faces_skipped": 0, "placements": 0,
@@ -3941,8 +3982,6 @@ def import_skp(
         "large_hierarchy_warning": large_hierarchy,
     }
     last_import_stats = stats
-    if textures:
-        stats["_tex_ctx"] = _prepare_model_textures(model, filepath, stats, doc=doc)
 
     # FreeCAD's own native progress bar (the same Base.ProgressIndicator
     # its Draft/DXF importer uses) - visible in the GUI's status bar
@@ -3973,8 +4012,15 @@ def import_skp(
 
     skp_parsed = getattr(skp, "_parsed", None)
     stats["_layer_id_to_name"] = (skp_parsed or {}).get("layer_id_to_name") or {}
-    import_succeeded = False
+
+    opened_tx = False
+    if not _has_active_transaction(doc):
+        doc.openTransaction("Import SketchUp")
+        opened_tx = True
+
     try:
+        if textures:
+            stats["_tex_ctx"] = _prepare_model_textures(model, filepath, stats, doc=doc)
         if merge:
             built = _import_merged(
                 doc,
@@ -4001,8 +4047,7 @@ def import_skp(
                 filepath=filepath,
             ).run()
             built = stats["components"]
-        import_succeeded = True
-    finally:
+
         tex_ctx_done = stats.pop("_tex_ctx", None)
         if textures and tex_ctx_done is not None:
             try:
@@ -4012,12 +4057,39 @@ def import_skp(
                     f"{os.path.basename(filepath)}: failed to write texture pack "
                     f"({type(exc).__name__}: {exc})"
                 )
-                if import_succeeded:
-                    stats["warnings"].append(pack_msg)
+                stats["warnings"].append(pack_msg)
                 App.Console.PrintWarning(f"openskp: {pack_msg}\n")
-        _ACTIVE_IMPORT_TEX_CTX_BY_DOC.pop(_doc_uid(doc), None)
-        if isinstance(tex_ctx_done, dict):
-            tex_ctx_done.clear()
+            if isinstance(tex_ctx_done, dict):
+                tex_ctx_done.clear()
+        _ACTIVE_IMPORT_TEX_CTX_BY_DOC.pop(doc_uid, None)
+        doc.recompute()
+        if opened_tx:
+            doc.commitTransaction()
+            opened_tx = False
+    except BaseException:
+        _ACTIVE_IMPORT_TEX_CTX_BY_DOC.pop(doc_uid, None)
+        if opened_tx:
+            try:
+                doc.abortTransaction()
+            except Exception:
+                pass
+            opened_tx = False
+        if created_doc:
+            try:
+                if doc_name in App.listDocuments():
+                    App.closeDocument(doc_name)
+            except Exception:
+                pass
+        else:
+            # Fallback for documents with UndoMode == 0 (e.g. headless freecadcmd
+            # or user-disabled undo), where abortTransaction() is a no-op.
+            _cleanup_new_orphans(doc, before_names)
+        raise
+    finally:
+        tex_ctx_rem = stats.pop("_tex_ctx", None)
+        if isinstance(tex_ctx_rem, dict):
+            tex_ctx_rem.clear()
+        _ACTIVE_IMPORT_TEX_CTX_BY_DOC.pop(doc_uid, None)
         stats.pop("_merged_uv_cache", None)
         stats.pop("_sheared_uv_cache", None)
         stats.pop("_merged_face_meta_cache", None)
@@ -4085,7 +4157,6 @@ def import_skp(
     else:
         stats.pop("_failed_texture_details", None)
 
-    doc.recompute()
     common = (
         f"({stats['faces_built']} source faces, {stats['faces_skipped']} skipped; "
         f"{stats.get('faces_triangulated', 0)} non-planar faces triangulated into "
@@ -4267,13 +4338,16 @@ def _import_merged(doc, model, stats, progress, annotations=False, skp_parsed=No
     return len(shape_cache)
 
 def open(filename):  # noqa: A001 - FreeCAD's own import-module contract
-    """Called by FreeCAD when opening a .skp file directly (File > Open)."""
+    """Called by FreeCAD when opening a .skp file directly (File > Open).
+
+    Parses ``filename`` before creating the new document and closes the new
+    document if building fails, so a damaged or failed import never leaves an
+    empty document behind."""
     if _ensure_openskp_for_command() is None:
         return None
     docname = os.path.splitext(os.path.basename(filename))[0]
-    doc = App.newDocument(docname)
-    doc.Label = docname
-    return insert(filename, doc.Name)
+    return _import_skp_impl(filename, doc=None, create_doc_name=docname)
+
 
 def insert(filename, docname):
     """Called by FreeCAD when importing a .skp file into an existing
@@ -4283,6 +4357,6 @@ def insert(filename, docname):
     try:
         doc = App.getDocument(docname)
     except NameError:
-        doc = App.newDocument(docname)
+        return _import_skp_impl(filename, doc=None, create_doc_name=docname)
     App.ActiveDocument = doc
     return import_skp(filename, doc)

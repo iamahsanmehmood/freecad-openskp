@@ -83,6 +83,9 @@ jobs:
       - name: Run import tests
         run: ${{ steps.locate.outputs.freecadcmd }} tests/test_import.py
 
+      - name: Run undo transaction and failure cleanup tests
+        run: ${{ steps.locate.outputs.freecadcmd }} tests/test_undo.py
+
       - name: Run export tests
         run: ${{ steps.locate.outputs.freecadcmd }} tests/test_export.py
 
