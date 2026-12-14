@@ -2,7 +2,7 @@
 
     freecadcmd tests/test_import.py
 
-Verifies importSKP.import_skp() in its merged layout (merge=True: one object per
+Verifies importer.import_skp() in its merged layout (merge=True: one object per
 SketchUp tag; the component hierarchy is tests/test_hierarchy.py) against real
 fixture files, checking
 face count, validity, absence of degenerate (zero-area/NaN) faces, AND
@@ -21,9 +21,10 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _harness  # noqa: E402  - freecadcmd exits 0 on a failing script; see tests/_harness.py
+_harness.enable_repo_package()
 
 try:
-    import importSKP  # noqa: E402
+    from freecad.openskp_importer import importer  # noqa: E402
 
     import FreeCAD as App  # noqa: E402
 except BaseException:
@@ -41,7 +42,7 @@ FIXTURES_DIR = os.path.join(
 # pinning these rather than only checking "didn't crash." Both fixtures only
 # use SketchUp's default "Layer0" (unhidden) - real multi-layer/hidden-layer
 # splitting was verified separately against a real external structural-
-# framing file (see importSKP.py's module docstring and the README).
+# framing file (see importer.py's module docstring and the README).
 EXPECTED = {
     "SU_File.skp": (32, 0, 0, 0, 1, 0),
     "capilla_quiroz_v17.skp": (192, 0, 0, 20, 1, 0),
@@ -99,10 +100,10 @@ def _expected_warnings(fixture_name):
         return ["annotations_2021.skp: skipped 1 text(s) without a 3D position"]
     if fixture_name == "capilla_quiroz_v17.skp":
         out = []
-        unres = importSKP.last_import_stats.get("dimensions_skipped_unresolved", 0)
+        unres = importer.last_import_stats.get("dimensions_skipped_unresolved", 0)
         if unres:
             out.append(f"capilla_quiroz_v17.skp: skipped {unres} dimension(s) with unresolved endpoints")
-        if importSKP.last_import_stats.get("texts_skipped_no_position"):
+        if importer.last_import_stats.get("texts_skipped_no_position"):
             out.append("capilla_quiroz_v17.skp: skipped 1 text(s) without a 3D position")
         return out
     return []
@@ -113,7 +114,7 @@ def check(fixture_name):
     expected = EXPECTED.get(fixture_name)
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=True)
+        importer.import_skp(path, doc, merge=True)
         objs = [o for o in doc.Objects if hasattr(o, "Shape")]
         if expected is None or expected[0] > 0 or expected[3] > 0:
             assert objs, f"{fixture_name}: no shape object created"
@@ -141,10 +142,10 @@ def check(fixture_name):
                 f"{fixture_name}: expected {expected} "
                 f"(faces, invalid, nan_area, loose_edges, layers, hidden_layers), got {got}"
             )
-        assert importSKP.last_import_stats["unread_root_entities"] == 0, fixture_name
+        assert importer.last_import_stats["unread_root_entities"] == 0, fixture_name
         want_warnings = _expected_warnings(fixture_name)
-        assert importSKP.last_import_stats["warnings"] == want_warnings, (
-            fixture_name, importSKP.last_import_stats["warnings"], want_warnings
+        assert importer.last_import_stats["warnings"] == want_warnings, (
+            fixture_name, importer.last_import_stats["warnings"], want_warnings
         )
         check_face_colors(fixture_name, len(faces))
         return got
@@ -202,7 +203,7 @@ def check_face_colors(fixture_name, expected_face_count):
     model = openskp.SkpFile.open(path).parse()
 
     stats = {"faces_built": 0, "faces_skipped": 0, "placements": 0, "edge_runs_built": 0, "edge_runs_skipped": 0, "arcs_built": 0}
-    root_buckets = importSKP._get_local_shape(model.root, model, stats, {}, frozenset())
+    root_buckets = importer._get_local_shape(model.root, model, stats, {}, frozenset())
     if expected_face_count == 0 and not root_buckets:
         print(f"{fixture_name}: 0 faces (material-only fixture) - OK")
         return
@@ -301,7 +302,7 @@ def check_nonuniform_scale():
 
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=True)
+        importer.import_skp(path, doc, merge=True)
         objs = [o for o in doc.Objects if hasattr(o, "Shape")]
         assert len(objs) == 1, f"expected 1 layer object (no layers used), got {len(objs)}"
         all_pts = [(v.X, v.Y, v.Z) for v in objs[0].Shape.Vertexes]
@@ -329,7 +330,7 @@ def check_arcs(fixture_name):
     path = os.path.join(FIXTURES_DIR, fixture_name)
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=True)
+        importer.import_skp(path, doc, merge=True)
         objs = [o for o in doc.Objects if hasattr(o, "Shape")]
         faces = [f for o in objs for f in o.Shape.Faces]
         face_edge_hashes = {e.hashCode() for f in faces for e in f.Edges}
@@ -339,7 +340,7 @@ def check_arcs(fixture_name):
         arc = loose[0]
         circle = arc.Curve
         assert hasattr(circle, "Radius"), f"{fixture_name}: the loose arc imported as {type(circle).__name__}, not a circle"
-        radius_mm = 10 * importSKP.INCH_TO_MM
+        radius_mm = 10 * importer.INCH_TO_MM
         assert abs(circle.Radius - radius_mm) < 1e-6, f"{fixture_name}: radius {circle.Radius} != {radius_mm}"
         assert abs(circle.Center.x) < 1e-6 and abs(circle.Center.y) < 1e-6 and abs(circle.Center.z) < 1e-6, (
             f"{fixture_name}: centre {circle.Center}"
@@ -362,9 +363,9 @@ def check_scale_term(fixture_name):
     path = os.path.join(FIXTURES_DIR, fixture_name)
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=True)
+        importer.import_skp(path, doc, merge=True)
         faces = [f for o in doc.Objects if hasattr(o, "Shape") for f in o.Shape.Faces]
-        mm = importSKP.INCH_TO_MM
+        mm = importer.INCH_TO_MM
         cubes = {
             "via the 3x3": [f for f in faces if f.BoundBox.XMax < 2 * mm],
             "via the scale term": [f for f in faces if f.BoundBox.XMin > 19 * mm],
@@ -419,8 +420,8 @@ def check_partial_read_warning():
         doc = App.newDocument()
         try:
             printed.clear()
-            importSKP.import_skp(path, doc, merge=True)
-            stats = importSKP.last_import_stats
+            importer.import_skp(path, doc, merge=True)
+            stats = importer.last_import_stats
             assert stats["unread_root_entities"] == 6, stats
             assert len(stats["warnings"]) == 1 and "read only in part" in stats["warnings"][0], stats
             assert any("read only in part" in m and "6" in m for m in printed), printed
@@ -443,8 +444,8 @@ def check_partial_read_warning():
         doc = App.newDocument()
         try:
             printed.clear()
-            importSKP.import_skp(path, doc, merge=False)
-            stats = importSKP.last_import_stats
+            importer.import_skp(path, doc, merge=False)
+            stats = importer.last_import_stats
             assert stats["unread_root_entities"] == 6, stats
             assert len(stats["warnings"]) == 1 and "stopped early" in stats["warnings"][0], stats
             assert sum("read only in part" in m for m in printed) == 1, printed
@@ -470,8 +471,8 @@ def check_partial_read_warning():
             doc = App.newDocument()
             try:
                 printed.clear()
-                importSKP.import_skp(broken, doc, merge=True)
-                stats = importSKP.last_import_stats
+                importer.import_skp(broken, doc, merge=True)
+                stats = importer.last_import_stats
                 assert stats["unread_root_entities"] > 0, stats
                 assert any("read only in part" in m for m in stats["warnings"]), stats
                 assert any("read only in part" in m for m in printed), printed

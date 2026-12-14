@@ -17,9 +17,10 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _harness  # noqa: E402  - freecadcmd exits 0 on a failing script; see tests/_harness.py
+_harness.enable_repo_package()
 
 try:
-    import importSKP  # noqa: E402
+    from freecad.openskp_importer import importer  # noqa: E402
 
     import FreeCAD as App  # noqa: E402
     import Part  # noqa: E402
@@ -29,7 +30,7 @@ except BaseException:
 from _synthetic import LEG_SIZE, write_synthetic  # noqa: E402
 
 FIXTURES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
-MM = importSKP.INCH_TO_MM
+MM = importer.INCH_TO_MM
 LEG_VOLUME = LEG_SIZE[0] * LEG_SIZE[1] * LEG_SIZE[2] * MM ** 3
 
 
@@ -40,8 +41,8 @@ def _close(a, b, rel=1e-6):
 def check_hierarchy(path):
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=False, solids=True)
-        stats = importSKP.last_import_stats
+        importer.import_skp(path, doc, merge=False, solids=True)
+        stats = importer.last_import_stats
         assert stats["make_solids"]
         components = doc.getObject(stats["components_group"])
 
@@ -87,7 +88,7 @@ def check_hierarchy(path):
 def check_merged(path):
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=True, solids=True)
+        importer.import_skp(path, doc, merge=True, solids=True)
         solids = [s for o in doc.Objects if hasattr(o, "Shape") for s in o.Shape.Solids]
         # the 4 + 4 table legs, then the scaled (3x volume), mirrored and sheared ones
         assert len(solids) == 11, f"{len(solids)} solids"
@@ -117,8 +118,8 @@ def check_open_box():
         f.write(b.to_bytes())
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=False, solids=True)
-        stats = importSKP.last_import_stats
+        importer.import_skp(path, doc, merge=False, solids=True)
+        stats = importer.last_import_stats
         assert stats["solids_built"] == 0 and stats["faces_left_open"] == 5, stats
         print("check_open_box: OK (5 faces, no solid)")
     finally:
@@ -131,7 +132,7 @@ def check_test_component():
     19006.649617 mm3; the option gives that solid."""
     doc = App.newDocument()
     try:
-        importSKP.import_skp(os.path.join(FIXTURES_DIR, "Test_Component.skp"), doc, merge=True, solids=True)
+        importer.import_skp(os.path.join(FIXTURES_DIR, "Test_Component.skp"), doc, merge=True, solids=True)
         solids = [s for o in doc.Objects if hasattr(o, "Shape") for s in o.Shape.Solids]
         assert len(solids) == 1, f"{len(solids)} solids"
         assert abs(solids[0].Volume - 19006.649617) < 1e-3, solids[0].Volume
@@ -144,7 +145,7 @@ def check_test_component():
 def _faces_signature(path, solids):
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=True, solids=solids)
+        importer.import_skp(path, doc, merge=True, solids=solids)
         faces = [f for o in doc.Objects if hasattr(o, "Shape") for f in o.Shape.Faces]
         points = sorted({(round(v.X, 3), round(v.Y, 3), round(v.Z, 3)) for f in faces for v in f.Vertexes})
         return len(faces), round(sum(f.Area for f in faces), 3), points
@@ -162,7 +163,7 @@ def check_same_faces(path):
 
 
 def check_preference(path):
-    params = App.ParamGet(importSKP._PARAM_PATH)
+    params = App.ParamGet(importer._PARAM_PATH)
     try:
         for value, expected in ((None, False), (True, True), (False, False)):
             if value is None:
@@ -171,8 +172,8 @@ def check_preference(path):
                 params.SetBool("MakeSolids", value)
             doc = App.newDocument()
             try:
-                importSKP.import_skp(path, doc, merge=False)
-                assert importSKP.last_import_stats["make_solids"] is expected, value
+                importer.import_skp(path, doc, merge=False)
+                assert importer.last_import_stats["make_solids"] is expected, value
             finally:
                 App.closeDocument(doc.Name)
         print("check_preference: OK (unset -> faces, True -> solids)")

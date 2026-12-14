@@ -104,11 +104,22 @@ def check_manifest_and_layout(addon_dir: str) -> None:
     assert content.find(f"{{{_MANIFEST_NS}}}other") is not None, "expected <other> content item"
     assert content.find(f"{{{_MANIFEST_NS}}}workbench") is None, "unexpected <workbench> content item"
 
-    # Layout rules (FreeCAD/Addon-Reports check_layout.py + #14):
+    # Layout rules (FreeCAD/Addon-Reports check_layout.py + #14, H1/M3):
     # - freecad/ must be a PEP 420 namespace package (no freecad/__init__.py: L002)
     # - no __init__.py at repository root (L001)
     # - no top-level Init.py / InitGui.py dependency
-    assert os.path.isfile(os.path.join(addon_dir, "freecad", "openskp_importer", "init.py"))
+    # - core modules live under freecad/openskp_importer/
+    for rel in (
+        ("freecad", "openskp_importer", "init.py"),
+        ("freecad", "openskp_importer", "init_gui.py"),
+        ("freecad", "openskp_importer", "preferences.py"),
+        ("freecad", "openskp_importer", "importer.py"),
+        ("freecad", "openskp_importer", "exporter.py"),
+        ("freecad", "openskp_importer", "textures.py"),
+        ("freecad", "openskp_importer", "view_providers.py"),
+        ("importSKP.py",),
+    ):
+        assert os.path.isfile(os.path.join(addon_dir, *rel)), f"missing {'/'.join(rel)}"
     assert not os.path.exists(os.path.join(addon_dir, "freecad", "__init__.py")), (
         "freecad/ namespace root must not contain __init__.py (L002)"
     )
@@ -142,28 +153,63 @@ def main():
     )
     check_manifest_and_layout(addon_dir)
 
-    for kind, registered in (
-        ("import", FreeCAD.getImportType("skp")),
-        ("export", FreeCAD.getExportType("skp")),
+    import importlib
+
+    for kind, registered, expected_mod in (
+        ("import", FreeCAD.getImportType("skp"), "freecad.openskp_importer.importer"),
+        ("export", FreeCAD.getExportType("skp"), "freecad.openskp_importer.exporter"),
     ):
-        assert "importSKP" in registered, (
-            f".skp {kind} is not registered at startup: FreeCAD offers {registered!r}"
+        assert expected_mod in registered, (
+            f".skp {kind} is not registered as {expected_mod!r} at startup: FreeCAD offers {registered!r}"
+        )
+        assert "importSKP" not in registered, (
+            f"legacy root module 'importSKP' should no longer be registered for .skp {kind}: {registered!r}"
         )
 
-    # What FreeCAD registered must be the installed add-on's module, importable as is.
-    import importSKP
-
-    installed = os.path.abspath(os.path.join(addon_dir, "importSKP.py"))
-    assert os.path.abspath(importSKP.__file__) == installed, (
-        f"importSKP comes from {importSKP.__file__!r}, not from the installed add-on {installed!r}"
+    # Registered modules must come from the installed add-on's namespace package
+    # and never import GUI/Coin view_providers in console mode.
+    importer_mod = importlib.import_module("freecad.openskp_importer.importer")
+    exporter_mod = importlib.import_module("freecad.openskp_importer.exporter")
+    assert "freecad.openskp_importer.view_providers" not in sys.modules, (
+        "console import of importer/exporter must never import Coin view_providers"
     )
-    assert callable(importSKP.open) and callable(importSKP.export)
-    assert importSKP.openskp is not None, "openskp failed to load from the Python environment"
-    openskp_file = os.path.abspath(getattr(importSKP.openskp, "__file__", "") or "")
+    assert "pivy" not in sys.modules, "console import of importer/exporter must never import pivy"
+
+    installed_imp = os.path.abspath(os.path.join(addon_dir, "freecad", "openskp_importer", "importer.py"))
+    installed_exp = os.path.abspath(os.path.join(addon_dir, "freecad", "openskp_importer", "exporter.py"))
+    assert os.path.abspath(importer_mod.__file__) == installed_imp, (
+        f"importer comes from {importer_mod.__file__!r}, not from {installed_imp!r}"
+    )
+    assert os.path.abspath(exporter_mod.__file__) == installed_exp, (
+        f"exporter comes from {exporter_mod.__file__!r}, not from {installed_exp!r}"
+    )
+    assert callable(importer_mod.open) and callable(importer_mod.insert) and callable(exporter_mod.export)
+    assert importer_mod.openskp is not None, "openskp failed to load from the Python environment"
+    openskp_file = os.path.abspath(getattr(importer_mod.openskp, "__file__", "") or "")
     assert openskp_file and not openskp_file.startswith(os.path.abspath(addon_dir) + os.sep), (
         f"openskp should be imported from site-packages, not the addon directory: {openskp_file!r}"
     )
-    print("registration: .skp import and export registered at startup by the installed add-on - OK")
+
+    # Legacy root shim importSKP.py must only re-export the 4 proxy classes and
+    # keep view_providers unloaded in console mode.
+    import importSKP
+
+    installed_shim = os.path.abspath(os.path.join(addon_dir, "importSKP.py"))
+    assert os.path.abspath(importSKP.__file__) == installed_shim, (
+        f"importSKP shim comes from {importSKP.__file__!r}, not {installed_shim!r}"
+    )
+    assert set(importSKP.__all__) == {
+        "_TexturedObjectProxy",
+        "_TextureStoreProxy",
+        "_TexturedViewProviderProxy",
+        "_TextureStoreViewProviderProxy",
+    }
+    for removed_fn in ("open", "insert", "export", "import_skp"):
+        assert not hasattr(importSKP, removed_fn), f"root importSKP shim must not expose {removed_fn}"
+    assert "freecad.openskp_importer.view_providers" not in sys.modules, (
+        "importing legacy importSKP shim in console mode must not import view_providers"
+    )
+    print("registration: namespaced .skp import/export registered at startup & console-safe - OK")
 
 
 _harness.run(main)

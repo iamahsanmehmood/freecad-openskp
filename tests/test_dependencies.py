@@ -26,6 +26,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, REPO)
 
 import _harness  # noqa: E402
+_harness.enable_repo_package()
 
 
 def _capture_console_errors(app_mod):
@@ -41,24 +42,24 @@ def _capture_console_errors(app_mod):
 
 
 def check_no_vendor_and_installed_openskp():
-    import importSKP
+    from freecad.openskp_importer import importer
 
     assert not os.path.exists(os.path.join(REPO, "vendor")), (
         "vendor/ directory must be removed now that openskp is a PyPI dependency"
     )
-    assert importSKP.openskp is not None, "openskp failed to import"
-    assert importSKP._OPENSKP_LOAD_ERROR is None, importSKP._OPENSKP_LOAD_ERROR
-    openskp_file = os.path.abspath(getattr(importSKP.openskp, "__file__", "") or "")
+    assert importer.openskp is not None, "openskp failed to import"
+    assert importer._OPENSKP_LOAD_ERROR is None, importer._OPENSKP_LOAD_ERROR
+    openskp_file = os.path.abspath(getattr(importer.openskp, "__file__", "") or "")
     vendor_prefix = os.path.abspath(os.path.join(REPO, "vendor")) + os.sep
     local_pkg_prefix = os.path.abspath(os.path.join(REPO, "openskp")) + os.sep
     assert openskp_file and not openskp_file.startswith(vendor_prefix) and not openskp_file.startswith(local_pkg_prefix), (
         f"openskp should be loaded from the Python environment, not {openskp_file!r}"
     )
-    ver = importSKP._parse_version_tuple(getattr(importSKP.openskp, "__version__", ""))
-    assert ver is not None and ver >= importSKP.MIN_OPENSKP_VERSION, (
-        f"expected openskp>={importSKP.MIN_OPENSKP_VERSION_STR}, got {ver!r}"
+    ver = importer._parse_version_tuple(getattr(importer.openskp, "__version__", ""))
+    assert ver is not None and ver >= importer.MIN_OPENSKP_VERSION, (
+        f"expected openskp>={importer.MIN_OPENSKP_VERSION_STR}, got {ver!r}"
     )
-    print(f"check_no_vendor_and_installed_openskp: OK (openskp {importSKP.openskp.__version__})")
+    print(f"check_no_vendor_and_installed_openskp: OK (openskp {importer.openskp.__version__})")
 
 
 def check_parses_without_earcut():
@@ -100,7 +101,7 @@ def check_parses_without_earcut():
 
 def check_missing_dependency_and_version_errors():
     import FreeCAD as App
-    import importSKP
+    from freecad.openskp_importer import exporter, importer
 
     fixture = os.path.join(HERE, "fixtures", "SU_File.skp")
     assert os.path.isfile(fixture), f"missing fixture {fixture}"
@@ -117,38 +118,38 @@ def check_missing_dependency_and_version_errors():
             sys.modules.pop(k, None)
         sys.modules["openskp"] = None
 
-        importlib.reload(importSKP)
-        assert importSKP.openskp is None
+        importlib.reload(importer)
+        assert importer.openskp is None
         assert len(captured) == 1, f"expected 1 import error, got {captured!r}"
         assert "openskp" in captured[0] and "1.8.0" in captured[0], captured[0]
         assert "Addon Manager" in captured[0] and "pip install" in captured[0], captured[0]
 
         # First open() right after import must not duplicate the error or create a doc.
-        assert importSKP.open(fixture) is None
+        assert importer.open(fixture) is None
         assert len(captured) == 1, f"open() right after import duplicated error: {captured!r}"
         assert set(App.listDocuments().keys()) == docs_before
 
         # Second open() in the same session must report the error again.
-        assert importSKP.open(fixture) is None
+        assert importer.open(fixture) is None
         assert len(captured) == 2, f"repeat open() should report error: {captured!r}"
         assert set(App.listDocuments().keys()) == docs_before
 
         # insert() into a non-existent doc must return None without creating it.
-        assert importSKP.insert(fixture, "NeverCreatedMissingDepDoc") is None
+        assert importer.insert(fixture, "NeverCreatedMissingDepDoc") is None
         assert len(captured) == 3, captured
         assert set(App.listDocuments().keys()) == docs_before
 
         # export() must return None and not write a file.
         with tempfile.TemporaryDirectory() as tmpdir:
             out_path = os.path.join(tmpdir, "should_not_exist.skp")
-            assert importSKP.export([], out_path) is None
+            assert exporter.export([], out_path) is None
             assert not os.path.exists(out_path)
             assert len(captured) == 4, captured
 
         # Direct Python API import_skp() must raise ImportError and not create a doc.
         raised = None
         try:
-            importSKP.import_skp(fixture, doc=None)
+            importer.import_skp(fixture, doc=None)
         except ImportError as exc:
             raised = str(exc)
         assert raised is not None and "openskp" in raised and "1.8.0" in raised, raised
@@ -159,7 +160,7 @@ def check_missing_dependency_and_version_errors():
             if k == "openskp" or k.startswith("openskp."):
                 sys.modules.pop(k, None)
         sys.modules.update(saved_openskp)
-        importlib.reload(importSKP)
+        importlib.reload(importer)
 
     # 2. Missing defusedxml (#62): prints ONE clear error mentioning python3-defusedxml.
     saved_deps = {
@@ -176,19 +177,19 @@ def check_missing_dependency_and_version_errors():
             sys.modules.pop(k, None)
         sys.modules["defusedxml"] = None
 
-        importlib.reload(importSKP)
-        assert importSKP.openskp is None
+        importlib.reload(importer)
+        assert importer.openskp is None
         assert len(captured) == 1, f"expected 1 defusedxml error, got {captured!r}"
         assert "defusedxml" in captured[0], captured[0]
         assert "python3-defusedxml" in captured[0], captured[0]
         assert "Addon Manager" in captured[0], captured[0]
-        assert importSKP.open(fixture) is None
+        assert importer.open(fixture) is None
         assert len(captured) == 1, captured
         assert set(App.listDocuments().keys()) == docs_before
 
         # Both openskp and defusedxml missing -> single combined message.
         sys.modules["openskp"] = None
-        mod, err = importSKP._load_openskp()
+        mod, err = importer._load_openskp()
         assert mod is None and err is not None
         assert "openskp>=1.8.0" in err and "defusedxml" in err and "python3-defusedxml" in err, err
     finally:
@@ -202,7 +203,7 @@ def check_missing_dependency_and_version_errors():
             ):
                 sys.modules.pop(k, None)
         sys.modules.update(saved_deps)
-        importlib.reload(importSKP)
+        importlib.reload(importer)
 
     # 3. Outdated openskp (1.7.0 < 1.8.0): prints ONE clear upgrade error.
     saved_openskp = {
@@ -216,15 +217,15 @@ def check_missing_dependency_and_version_errors():
         fake_old.__version__ = "1.7.0"
         sys.modules["openskp"] = fake_old
 
-        importlib.reload(importSKP)
-        assert importSKP.openskp is None
+        importlib.reload(importer)
+        assert importer.openskp is None
         assert len(captured) == 1, f"expected 1 version error, got {captured!r}"
         assert "1.7.0" in captured[0] and "1.8.0" in captured[0], captured[0]
         assert "pip install --upgrade" in captured[0], captured[0]
 
         raised = None
         try:
-            importSKP.import_skp(fixture, doc=None)
+            importer.import_skp(fixture, doc=None)
         except ImportError as exc:
             raised = str(exc)
         assert raised is not None and "1.7.0" in raised and "1.8.0" in raised, raised
@@ -238,7 +239,7 @@ def check_missing_dependency_and_version_errors():
 
         importlib.metadata.version = _missing_meta
         try:
-            mod, err = importSKP._load_openskp()
+            mod, err = importer._load_openskp()
             assert mod is None and err is not None
             assert "1.8.0" in err and "could not be determined" in err, err
         finally:
@@ -249,14 +250,14 @@ def check_missing_dependency_and_version_errors():
             if k == "openskp" or k.startswith("openskp."):
                 sys.modules.pop(k, None)
         sys.modules.update(saved_openskp)
-        importlib.reload(importSKP)
+        importlib.reload(importer)
 
-    assert importSKP.openskp is not None and importSKP._OPENSKP_LOAD_ERROR is None
+    assert importer.openskp is not None and importer._OPENSKP_LOAD_ERROR is None
     print("check_missing_dependency_and_version_errors: OK (missing openskp, defusedxml, combined, old/unknown version)")
 
 
 def check_public_transforms_parity():
-    import importSKP
+    from freecad.openskp_importer import importer
     from openskp import _core
 
     matrices = [
@@ -273,27 +274,27 @@ def check_public_transforms_parity():
 
     for m in matrices:
         for pt in pts:
-            got = importSKP._transform_inch_point(pt, m)
+            got = importer._transform_inch_point(pt, m)
             want = _core.transform_point(pt, m)
             for a, b in zip(got, want):
                 assert abs(a - b) <= 1e-12, f"transform mismatch for {m}: {got} != {want}"
 
     for ma in matrices:
         for mb in matrices:
-            got = importSKP._multiply_m13(ma, mb)
+            got = importer._multiply_m13(ma, mb)
             want = _core.multiply_matrices(ma, mb)
             assert len(got) == 13 and len(want) == 13
             for a, b in zip(got, want):
                 assert abs(a - b) <= 1e-11, f"multiply mismatch: {got} != {want}"
 
-    assert importSKP._transform_inch_point((1, 2, 3), None) == (1.0, 2.0, 3.0)
-    assert importSKP._multiply_m13(None, matrices[5]) == _core.multiply_matrices(None, matrices[5])
-    assert importSKP._multiply_m13(matrices[5], None) == _core.multiply_matrices(matrices[5], None)
+    assert importer._transform_inch_point((1, 2, 3), None) == (1.0, 2.0, 3.0)
+    assert importer._multiply_m13(None, matrices[5]) == _core.multiply_matrices(None, matrices[5])
+    assert importer._multiply_m13(matrices[5], None) == _core.multiply_matrices(matrices[5], None)
     print("check_public_transforms_parity: OK")
 
 
 def check_describe_image_format():
-    import importSKP
+    from freecad.openskp_importer import textures
 
     cases = [
         (b"II*\x00rest", "", "TIFF"),
@@ -309,7 +310,7 @@ def check_describe_image_format():
         (b"\x00\x01\x02\x03", "", "an unrecognized format"),
     ]
     for data, fname, expected in cases:
-        got = importSKP._describe_image_format(data, fname)
+        got = textures._describe_image_format(data, fname)
         assert got == expected, f"for {fname!r}: expected {expected!r}, got {got!r}"
     print("check_describe_image_format: OK")
 

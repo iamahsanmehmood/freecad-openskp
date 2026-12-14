@@ -12,9 +12,10 @@ from types import SimpleNamespace
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _harness  # noqa: E402  - freecadcmd exits 0 on a failing script; see tests/_harness.py
+_harness.enable_repo_package()
 
 try:
-    import importSKP  # noqa: E402
+    from freecad.openskp_importer import importer  # noqa: E402
     import Part  # noqa: E402
 except BaseException:
     _harness.die()
@@ -54,7 +55,7 @@ def edge_key(a, b):
 
 def check_polygon(points, projected_area):
     definition, face = polygon(points)
-    shape = importSKP._make_face_shape(definition, face)
+    shape = importer._make_face_shape(definition, face)
     assert shape is not None and shape.isValid()
     assert len(shape.Faces) == len(points) - 2
     assert all(len(f.Edges) == 3 and f.Area > 0 for f in shape.Faces)
@@ -93,31 +94,31 @@ def check_synthetic():
     # Planar faces must stay single faces, including a face containing a hole.
     flat = [(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)]
     definition, face = polygon(flat)
-    assert importSKP._make_face_shape(definition, face).ShapeType == "Face"
+    assert importer._make_face_shape(definition, face).ShapeType == "Face"
     hole = [(3, 3, 0), (3, 7, 0), (7, 7, 0), (7, 3, 0)]
     definition, face = polygon(flat, [hole])
-    shape = importSKP._make_face_shape(definition, face)
+    shape = importer._make_face_shape(definition, face)
     assert shape.ShapeType == "Face" and len(shape.Wires) == 2
     assert abs(shape.Area - 84) < 1e-8
     # Unsupported nonplanar holes must not become a face with its hole filled.
     definition, face = polygon(quad, [hole])
-    assert importSKP._make_face_shape(definition, face) is None
+    assert importer._make_face_shape(definition, face) is None
     for points in [
         [(0, 0, 0), (3, 3, 0.01), (0, 2, 0), (3, 0, 0)],  # self intersection
         [(0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0)],  # degenerate
     ]:
-        assert importSKP._nonplanar_triangles(points) is None
+        assert importer._nonplanar_triangles(points) is None
         definition, face = polygon(points)
         # Preserve the importer's existing handling of a kernel-constructed
         # face, even if invalid. The new fallback must not triangulate it.
-        shape = importSKP._make_face_shape(definition, face)
+        shape = importer._make_face_shape(definition, face)
         assert shape is None or shape.ShapeType == "Face"
     definition, face = polygon(quad)
     del definition.edges[1]
-    assert importSKP._make_face_shape(definition, face) is None
+    assert importer._make_face_shape(definition, face) is None
     definition, face = polygon(quad)
     definition.edges[1].v2_id = 3  # broken connectivity despite all vertices existing
-    assert importSKP._make_face_shape(definition, face) is None
+    assert importer._make_face_shape(definition, face) is None
 
     # One source face -> two triangles, each carrying the inherited material;
     # no new compound nesting should appear inside the component leaf.
@@ -128,7 +129,7 @@ def check_synthetic():
     )
     stats = dict(faces_built=0, faces_skipped=0, placements=0,
                  edge_runs_built=0, edge_runs_skipped=0, arcs_built=0)
-    shape, colors = importSKP._get_local_shape(
+    shape, colors = importer._get_local_shape(
         definition, model, stats, {}, frozenset(),
         inherited_material_id=7, inherited_layer="Warped",
     )["Warped"]
@@ -147,7 +148,7 @@ def check_real_component():
     assert len(model.root.faces) == 106
     stats = dict(faces_built=0, faces_skipped=0, placements=0,
                  edge_runs_built=0, edge_runs_skipped=0, arcs_built=0)
-    buckets = importSKP._get_local_shape(model.root, model, stats, {}, frozenset())
+    buckets = importer._get_local_shape(model.root, model, stats, {}, frozenset())
     assert stats["faces_built"] == 106 and stats["faces_skipped"] == 0
     assert stats["faces_triangulated"] == 14 and stats["triangles_built"] == 32
     assert len(buckets) == 1
@@ -155,7 +156,7 @@ def check_real_component():
     assert len(shape.Faces) == len(colors) == 124
     expected_points = {
         vertex_key(p) for face in model.root.faces.values() for loop in face.loops
-        for p in importSKP._loop_points(model.root, loop)
+        for p in importer._loop_points(model.root, loop)
     }
     assert {vertex_key(v.Point) for v in shape.Vertexes} == expected_points
     sewn = shape.copy()

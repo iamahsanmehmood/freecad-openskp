@@ -16,9 +16,10 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _harness  # noqa: E402  - freecadcmd exits 0 on a failing script; see tests/_harness.py
+_harness.enable_repo_package()
 
 try:
-    import importSKP  # noqa: E402
+    from freecad.openskp_importer import exporter, importer  # noqa: E402
 
     import FreeCAD as App  # noqa: E402
     import Part  # noqa: E402
@@ -28,20 +29,20 @@ except BaseException:
 from _synthetic import LEG_SIZE, write_synthetic  # noqa: E402
 
 FIXTURES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
-MM = importSKP.INCH_TO_MM
+MM = importer.INCH_TO_MM
 LEG_VOLUME = LEG_SIZE[0] * LEG_SIZE[1] * LEG_SIZE[2] * MM ** 3
 
 
 def _world_shapes(doc, stats):
     model_part = doc.getObject(stats["model_part"])
     return [shape.transformGeometry(transform)
-            for _obj, shape, transform, _layer in importSKP._export_leaves([model_part])]
+            for _obj, shape, transform, _layer in exporter._export_leaves([model_part])]
 
 
 def _merged_shapes(path):
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=True)
+        importer.import_skp(path, doc, merge=True)
         return [o.Shape.copy() for o in doc.Objects if hasattr(o, "Shape")]
     finally:
         App.closeDocument(doc.Name)
@@ -58,8 +59,8 @@ def _signature(shapes):
 def check_structure(path):
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=False, assemblies=True)
-        stats = importSKP.last_import_stats
+        importer.import_skp(path, doc, merge=False, assemblies=True)
+        stats = importer.last_import_stats
         assert stats["import_assemblies"] is True, stats
         assert stats["components"] == 5, stats
         assert stats["assemblies"] == 2, f"expected 2 assemblies (Table, Table (Red)), got {stats['assemblies']}"
@@ -148,8 +149,8 @@ def check_nested_assemblies():
         f.write(b.to_bytes())
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=False, assemblies=True)
-        stats = importSKP.last_import_stats
+        importer.import_skp(path, doc, merge=False, assemblies=True)
+        stats = importer.last_import_stats
         assert stats["components"] == 5 and stats["assemblies"] == 3, stats
         components = doc.getObject(stats["components_group"])
         by_label = {o.Label: o for o in components.Group}
@@ -170,8 +171,8 @@ def check_with_solids(path):
     links target solid leaf App::Parts."""
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=False, solids=True, assemblies=True)
-        stats = importSKP.last_import_stats
+        importer.import_skp(path, doc, merge=False, solids=True, assemblies=True)
+        stats = importer.last_import_stats
         assert stats["make_solids"] and stats["import_assemblies"], stats
         assert stats["assemblies"] == 2 and stats["solids_built"] == 2, stats
         components = doc.getObject(stats["components_group"])
@@ -195,8 +196,8 @@ def check_export(path):
     doc = App.newDocument()
     out_path = os.path.join(FIXTURES_DIR, "_assemblies_export_tmp.skp")
     try:
-        importSKP.import_skp(path, doc, merge=False, assemblies=True)
-        stats = importSKP.last_import_stats
+        importer.import_skp(path, doc, merge=False, assemblies=True)
+        stats = importer.last_import_stats
         components = doc.getObject(stats["components_group"])
         table = [o for o in components.Group if o.Label == "Table"][0]
         joint_group = [o for o in table.Group if o.TypeId == "Assembly::JointGroup"][0]
@@ -207,7 +208,7 @@ def check_export(path):
         JointObject.GroundedJoint(grounded, leg1)
         doc.recompute()
 
-        importSKP.export(list(doc.Objects), out_path)
+        exporter.export(list(doc.Objects), out_path)
         model = openskp.SkpFile.open(out_path).parse()
         defs_by_name = {d.name: d for d in model.definitions.values() if d is not model.root}
         assert sorted(defs_by_name) == ["Leg", "Leg (Red)", "Table", "Table (Red)"], sorted(defs_by_name)
@@ -216,7 +217,7 @@ def check_export(path):
 
         re_doc = App.newDocument()
         try:
-            importSKP.import_skp(out_path, re_doc, merge=True)
+            importer.import_skp(out_path, re_doc, merge=True)
             per_tag = sorted(len(o.Shape.Faces) for o in re_doc.Objects if hasattr(o, "Shape"))
             assert sum(per_tag) == 69 and per_tag == [19, 25, 25], per_tag
         finally:
@@ -260,7 +261,7 @@ def check_export_standalone_assembly():
         asm.addObject(link2)
         doc.recompute()
 
-        importSKP.export([asm], out_path)
+        exporter.export([asm], out_path)
         model = openskp.SkpFile.open(out_path).parse()
         defs = [d for d in model.definitions.values() if d is not model.root]
         assert len(defs) == 1 and defs[0].name == "LeafPart" and len(defs[0].faces) == 6, defs
@@ -270,7 +271,7 @@ def check_export_standalone_assembly():
 
         re_doc = App.newDocument()
         try:
-            importSKP.import_skp(out_path, re_doc, merge=True)
+            importer.import_skp(out_path, re_doc, merge=True)
             shapes = [o.Shape for o in re_doc.Objects if hasattr(o, "Shape")]
             assert sum(len(s.Faces) for s in shapes) == 12
             xs = {round(v.X / MM, 3) for s in shapes for v in s.Vertexes}
@@ -288,7 +289,7 @@ def check_export_standalone_assembly():
 
 def check_preference(path):
     """assemblies=None follows ImportAssemblies; explicit argument overrides it."""
-    params = App.ParamGet(importSKP._PARAM_PATH)
+    params = App.ParamGet(importer._PARAM_PATH)
     try:
         for pref, arg, want_flag, want_count in (
             (None, None, False, 0),
@@ -303,8 +304,8 @@ def check_preference(path):
                 params.SetBool("ImportAssemblies", pref)
             doc = App.newDocument()
             try:
-                importSKP.import_skp(path, doc, merge=False, assemblies=arg)
-                stats = importSKP.last_import_stats
+                importer.import_skp(path, doc, merge=False, assemblies=arg)
+                stats = importer.last_import_stats
                 assert stats["import_assemblies"] is want_flag, (pref, arg, stats)
                 assert stats["assemblies"] == want_count, (pref, arg, stats)
             finally:
@@ -321,8 +322,8 @@ def check_fallback_without_assembly_module(path):
     sys.modules["AssemblyApp"] = None
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=False, assemblies=True)
-        stats = importSKP.last_import_stats
+        importer.import_skp(path, doc, merge=False, assemblies=True)
+        stats = importer.last_import_stats
         assert stats["import_assemblies"] is True, stats
         assert stats["assemblies"] == 0 and stats["components"] == 5, stats
         components = doc.getObject(stats["components_group"])
@@ -342,8 +343,8 @@ def check_same_geometry(path):
     merged = _signature(_merged_shapes(path))
     doc = App.newDocument()
     try:
-        importSKP.import_skp(path, doc, merge=False, assemblies=True)
-        stats = importSKP.last_import_stats
+        importer.import_skp(path, doc, merge=False, assemblies=True)
+        stats = importer.last_import_stats
         got = _signature(_world_shapes(doc, stats))
     finally:
         App.closeDocument(doc.Name)

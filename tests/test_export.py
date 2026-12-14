@@ -26,9 +26,10 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _harness  # noqa: E402  - freecadcmd exits 0 on a failing script; see tests/_harness.py
+_harness.enable_repo_package()
 
 try:
-    import importSKP  # noqa: E402
+    from freecad.openskp_importer import exporter, importer, textures  # noqa: E402
 
     import FreeCAD as App  # noqa: E402
     import Part  # noqa: E402
@@ -58,7 +59,7 @@ def run():
     doc.recompute()
 
     out_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_export_test.skp")
-    importSKP.export([obj1, obj2], out_path)
+    exporter.export([obj1, obj2], out_path)
 
     import openskp
 
@@ -157,7 +158,7 @@ def test_material_export():
         obj2 = _FakeObjWithColors(box2, colors2, "MixedBox")
 
         out_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_material_export_test.skp")
-        importSKP.export([obj1, obj2], out_path)
+        exporter.export([obj1, obj2], out_path)
 
         import openskp
 
@@ -221,8 +222,8 @@ def test_component_and_flat_mixed_export():
         slab.Shape = Part.makeBox(100.0, 100.0, 10.0)
         doc.recompute()
 
-        importSKP.export([link_a, link_b, slab], out_path)
-        stats = importSKP.last_export_stats
+        exporter.export([link_a, link_b, slab], out_path)
+        stats = exporter.last_export_stats
         assert stats["definitions_written"] == 1 and stats["instances_written"] == 2, stats
 
         import openskp
@@ -305,8 +306,8 @@ def test_curved_faces_of_any_kind_export():
             objs.append(obj)
         doc.recompute()
 
-        importSKP.export(objs, out_path)
-        stats = importSKP.last_export_stats
+        exporter.export(objs, out_path)
+        stats = exporter.last_export_stats
         assert stats["faces_skipped"] == 0, stats
         assert stats.get("faces_tessellated", 0) >= 3, stats
 
@@ -400,7 +401,7 @@ def test_garden_studio_round_trip_material_names_and_face_tags():
         # 1. Direct round trip (textures=True)
         doc = App.newDocument("GardenStudioRT")
         try:
-            importSKP.import_skp(sample_path, doc, merge=False, textures=True)
+            importer.import_skp(sample_path, doc, merge=False, textures=True)
             # Plain untextured objects must stay Part::Feature with face metadata properties
             by_label = {o.Label: o for o in doc.Objects}
             roof_geom = by_label["Roof geometry"]
@@ -413,7 +414,7 @@ def test_garden_studio_round_trip_material_names_and_face_tags():
             assert list(cabin_geom.SketchUpFaceTags).count("Cabin") == 25
 
             rt_direct = os.path.join(tmp, "garden_studio_direct.skp")
-            importSKP.export(list(doc.Objects), rt_direct)
+            exporter.export(list(doc.Objects), rt_direct)
 
             all_m, used_m, tex_m, rt_layers, rt_defs, rt_insts = _parse_face_signature(rt_direct)
             assert all_m == orig_used_mats, (all_m, orig_used_mats)
@@ -433,7 +434,7 @@ def test_garden_studio_round_trip_material_names_and_face_tags():
         reopened = App.openDocument(fcstd_path)
         try:
             rt_reopen = os.path.join(tmp, "garden_studio_reopened.skp")
-            importSKP.export(list(reopened.Objects), rt_reopen)
+            exporter.export(list(reopened.Objects), rt_reopen)
             all_r, used_r, tex_r, layers_r, defs_r, insts_r = _parse_face_signature(rt_reopen)
             assert all_r == orig_used_mats, (all_r, orig_used_mats)
             assert used_r == orig_used_mats, (used_r, orig_used_mats)
@@ -479,7 +480,7 @@ def test_garden_studio_round_trip_material_names_and_face_tags():
                 roof_wrap = _RecoloredProxy(re_roof, roof_edited)
 
                 out_recolor_plain = os.path.join(tmp, "roof_recolored.skp")
-                importSKP.export([roof_wrap], out_recolor_plain)
+                exporter.export([roof_wrap], out_recolor_plain)
                 import openskp
 
                 skp_rp = openskp.SkpFile.open(out_recolor_plain)
@@ -496,7 +497,7 @@ def test_garden_studio_round_trip_material_names_and_face_tags():
                 re_chair = re_by_label["Chair geometry"]
                 chair_wrap = _RecoloredProxy(re_chair, [(0.0, 1.0, 0.0, 1.0)])
                 out_chair_recolor = os.path.join(tmp, "chair_recolored.skp")
-                importSKP.export([chair_wrap], out_chair_recolor)
+                exporter.export([chair_wrap], out_chair_recolor)
                 m_ch = openskp.SkpFile.open(out_chair_recolor).parse()
                 assert [m.name for m in m_ch.materials] == ["Color_00FF00"], [m.name for m in m_ch.materials]
 
@@ -504,17 +505,17 @@ def test_garden_studio_round_trip_material_names_and_face_tags():
                 import json
 
                 uv_recs = json.loads(re_cabin.SketchUpFaceUVsJSON)["faces"]
-                mats_d, _ = importSKP._resolve_object_materials_and_blobs(re_cabin)
-                doc_uid = importSKP._doc_uid(reopened)
+                mats_d, _ = textures._resolve_object_materials_and_blobs(re_cabin)
+                doc_uid = textures._doc_uid(reopened)
                 cabin_dc = [
-                    importSKP._initial_side_diffuse_rgba(rec[0], mats_d, doc_uid=doc_uid)
+                    textures._initial_side_diffuse_rgba(rec[0], mats_d, doc_uid=doc_uid)
                     for rec in uv_recs
                 ]
                 oak_idx = list(re_cabin.SketchUpFaceMaterials).index("Oak floor")
                 cabin_dc[oak_idx] = (0.0, 1.0, 1.0, 1.0)
                 cabin_wrap = _RecoloredProxy(re_cabin, cabin_dc)
                 out_cabin_recolor = os.path.join(tmp, "cabin_recolored.skp")
-                importSKP.export([cabin_wrap], out_cabin_recolor)
+                exporter.export([cabin_wrap], out_cabin_recolor)
                 skp_cb = openskp.SkpFile.open(out_cabin_recolor)
                 m_cb = skp_cb.parse()
                 cb_lmap = skp_cb._parsed.get("layer_id_to_name", {})
@@ -530,10 +531,10 @@ def test_garden_studio_round_trip_material_names_and_face_tags():
         # 4. Plain import (textures=False) keeps all 18 used material names & face tags too
         doc_plain = App.newDocument("GardenStudioPlain")
         try:
-            importSKP.import_skp(sample_path, doc_plain, merge=False, textures=False)
+            importer.import_skp(sample_path, doc_plain, merge=False, textures=False)
             assert all(o.TypeId != "Part::FeaturePython" for o in doc_plain.Objects)
             rt_plain = os.path.join(tmp, "garden_studio_plain.skp")
-            importSKP.export(list(doc_plain.Objects), rt_plain)
+            exporter.export(list(doc_plain.Objects), rt_plain)
             all_p, used_p, tex_p, layers_p, defs_p, insts_p = _parse_face_signature(rt_plain)
             assert all_p == orig_used_mats, (all_p, orig_used_mats)
             assert used_p == orig_used_mats, (used_p, orig_used_mats)
@@ -583,10 +584,10 @@ def test_face_metadata_solids_merged_and_stale_shape():
         # 1. solids=True (sewShape rebuilds faces in shell order)
         doc_s = App.newDocument("SolidFaceMeta")
         try:
-            importSKP.import_skp(src, doc_s, merge=False, solids=True)
-            assert importSKP.last_import_stats["solids_built"] == 1
+            importer.import_skp(src, doc_s, merge=False, solids=True)
+            assert importer.last_import_stats["solids_built"] == 1
             out_s = os.path.join(tmp, "solid_rt.skp")
-            importSKP.export(list(doc_s.Objects), out_s)
+            exporter.export(list(doc_s.Objects), out_s)
             all_s, used_s, _, layers_s, defs_s, _ = _parse_face_signature(out_s)
             assert all_s == ["BrickWall", "WindowGlass"], all_s
             assert "Glazing" in layers_s, layers_s
@@ -600,9 +601,9 @@ def test_face_metadata_solids_merged_and_stale_shape():
         # 2. merge=True keeps face-level Glazing tag and both material names
         doc_m = App.newDocument("MergedFaceMeta")
         try:
-            importSKP.import_skp(src, doc_m, merge=True)
+            importer.import_skp(src, doc_m, merge=True)
             out_m = os.path.join(tmp, "merged_rt.skp")
-            importSKP.export(list(doc_m.Objects), out_m)
+            exporter.export(list(doc_m.Objects), out_m)
             skp_m = openskp.SkpFile.open(out_m)
             mod_m = skp_m.parse()
             lmap_m = skp_m._parsed.get("layer_id_to_name", {})
@@ -618,12 +619,12 @@ def test_face_metadata_solids_merged_and_stale_shape():
         # 3. Stale shape edit (different face count) cleanly ignores mismatched lists
         doc_e = App.newDocument("StaleShapeMeta")
         try:
-            importSKP.import_skp(src, doc_e, merge=True)
+            importer.import_skp(src, doc_e, merge=True)
             obj = next(o for o in doc_e.Objects if hasattr(o, "SketchUpFaceMaterials"))
             # Replace 6-face box with a 1-face quad so face count disagrees
             obj.Shape = Part.Face(_make_wire([(0, 0, 0), (50, 0, 0), (50, 50, 0), (0, 50, 0)]))
             out_e = os.path.join(tmp, "stale_rt.skp")
-            importSKP.export([obj], out_e)
+            exporter.export([obj], out_e)
             mod_e = openskp.SkpFile.open(out_e).parse()
             assert len(mod_e.root.faces) == 1 and len(mod_e.materials) == 0
         finally:

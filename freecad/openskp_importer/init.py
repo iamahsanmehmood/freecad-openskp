@@ -1,6 +1,5 @@
-"""Registers the .skp import/export types whether or not the FreeCAD GUI is running.
-See importSKP.py for the actual importer/exporter."""
+"""Registers the .skp import/export types whether or not the FreeCAD GUI is running."""
 import FreeCAD
 
-FreeCAD.addImportType("SketchUp (*.skp)", "importSKP")
-FreeCAD.addExportType("SketchUp (*.skp)", "importSKP")
+FreeCAD.addImportType("SketchUp (*.skp)", "freecad.openskp_importer.importer")
+FreeCAD.addExportType("SketchUp (*.skp)", "freecad.openskp_importer.exporter")

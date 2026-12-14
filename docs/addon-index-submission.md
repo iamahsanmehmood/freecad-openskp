@@ -39,7 +39,7 @@ Checked against the [Addon Academy Quality Requirements](https://freecad.github.
 
 ### Layout & Startup Registration (`<other>` Content Type)
 - [x] **`<other>` content entry, not `<workbench>`**: This add-on adds `.skp` file import/export handlers rather than a toolbar/workbench (`InitGui` class).
-- [x] **PEP 420 `freecad` namespace layout**: Startup registration lives in `freecad/openskp_importer/init.py`, with **no** `freecad/__init__.py` (`L002`), **no** root `__init__.py` (`L001`), and **no** top-level `Init.py` or `InitGui.py` (which FreeCAD skips for `<other>` entries, see #14).
+- [x] **PEP 420 `freecad` namespace layout**: All importer, exporter, texture, ViewProvider, and preferences modules live under `freecad/openskp_importer/` (`importer.py`, `exporter.py`, `textures.py`, `view_providers.py`, `preferences.py`, `init.py`, `init_gui.py`), with **no** `freecad/__init__.py` (`L002`), **no** root `__init__.py` (`L001`), and **no** top-level `Init.py` or `InitGui.py` (which FreeCAD skips for `<other>` entries, see #14). `init.py` registers dotted module paths (`freecad.openskp_importer.importer` and `freecad.openskp_importer.exporter`), Coin/GUI code lives strictly in `view_providers.py` (never imported in console mode), and a thin root `importSKP.py` re-exports only the four legacy proxy classes so `.FCStd` files saved by v0.6.0 continue to open.
 - [x] **No `sys.path` mutation**: imports `openskp` normally from FreeCAD's Python environment, validating minimum version `>= 1.8.0` and required dependencies at import time without touching `sys.path`.
 - [x] **Verified at startup in CI**: `tests/test_registration.py` installs `git archive HEAD` into `FREECAD_USER_DATA/Mod/OpenSKP` and verifies both `package.xml`/layout compliance and `FreeCAD.getImportType("skp")` / `FreeCAD.getExportType("skp")` on **FreeCAD 1.1.3** and **FreeCAD 1.1.4**.
 
@@ -47,7 +47,7 @@ Checked against the [Addon Academy Quality Requirements](https://freecad.github.
 - **External dependency (`openskp>=1.8.0`)**:
   - `openskp` was added to FreeCAD's `Allowed-Packages` list in [FreeCAD/Addons#230](https://github.com/FreeCAD/Addons/issues/230), so `vendor/openskp` was removed and replaced with `<depend type="python" version_gte="1.8.0">openskp</depend>` (alongside `defusedxml` and `numpy`).
 - **Bandit scan (`bandit -r` with `Addon-Reports` `skips: ["B101", "B110"]`)**:
-  - `importSKP.py` and `freecad/`: **0 findings**.
+  - `freecad/` and root `importSKP.py` shim: **0 findings**.
 
 ### Pre-Submission Maintainer Steps
 1. **Bump `<version>` and `<date>` in `package.xml` when cutting the next release tag** (the Addon Manager compares `<version>` on the tracked branch to offer updates; see [Updating an addon](https://freecad.github.io/Addon-Academy/Guides/Maintaining/Updating) if you later split a `release` branch from `main`).

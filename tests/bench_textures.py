@@ -32,7 +32,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import _harness  # noqa: E402
-import importSKP  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _harness  # noqa: E402
+_harness.enable_repo_package()
+from freecad.openskp_importer import importer  # noqa: E402
 
 
 def _proc_status_mb():
@@ -194,7 +197,7 @@ def _run_single_case(skp_path: str, textures_on: bool, fcstd_path: str) -> dict:
     doc = App.newDocument("BenchTextures")
     rss_before, _ = _proc_status_mb()
     t0 = time.perf_counter()
-    importSKP.import_skp(skp_path, doc, merge=False, textures=textures_on)
+    importer.import_skp(skp_path, doc, merge=False, textures=textures_on)
     if App.GuiUp:
         import FreeCADGui as Gui
 
@@ -215,7 +218,7 @@ def _run_single_case(skp_path: str, textures_on: bool, fcstd_path: str) -> dict:
     except OSError:
         pass
 
-    stats = importSKP.last_import_stats
+    stats = importer.last_import_stats
     by_type = {}
     for obj in doc.Objects:
         by_type[obj.TypeId] = by_type.get(obj.TypeId, 0) + 1

@@ -1,7 +1,8 @@
 # Contributing to OpenSKP Import/Export for FreeCAD
 
-Thanks for considering a contribution. This is a small, single-file addon —
-the barrier to contributing should be low, and this doc is scoped to match.
+Thanks for considering a contribution. This is a focused Python addon under
+`freecad/openskp_importer/` — the barrier to contributing should be low, and
+this doc is scoped to match.
 
 ## Code of Conduct
 
@@ -38,6 +39,7 @@ The FreeCAD test files run under FreeCAD's own headless interpreter:
 
 ```bash
 freecadcmd tests/test_dependencies.py
+freecadcmd tests/test_namespace.py
 freecadcmd tests/test_import.py
 freecadcmd tests/test_export.py
 freecadcmd tests/test_nonplanar.py

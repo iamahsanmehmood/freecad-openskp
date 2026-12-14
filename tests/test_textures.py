@@ -46,11 +46,12 @@ import zlib
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _harness  # noqa: E402
+_harness.enable_repo_package()
 
 try:
     import FreeCAD as App  # noqa: E402
     import Part  # noqa: E402
-    import importSKP  # noqa: E402
+    from freecad.openskp_importer import exporter, importer, textures  # noqa: E402
     import openskp  # noqa: E402
     from _synthetic import write_synthetic  # noqa: E402
     from openskp._face_groups import compute_face_uv, face_uv_basis  # noqa: E402
@@ -283,7 +284,7 @@ def check_off_identical_to_main():
     """Requirement 1: ImportTextures is False by default, explicit textures arg wins
     over preference, and when off every fixture in all 3 layouts produces a document
     100% identical to main (zero texture proxies, zero texture properties)."""
-    params = App.ParamGet(importSKP._PARAM_PATH)
+    params = App.ParamGet(importer._PARAM_PATH)
     params.RemBool("ImportTextures")
     params.RemBool("MergeOnImport")
     params.RemBool("ImportAssemblies")
@@ -304,10 +305,10 @@ def check_off_identical_to_main():
             doc = App.newDocument()
             try:
                 if arg_val is None:
-                    importSKP.import_skp(tex_fixture, doc, merge=False)
+                    importer.import_skp(tex_fixture, doc, merge=False)
                 else:
-                    importSKP.import_skp(tex_fixture, doc, merge=False, textures=arg_val)
-                stats = importSKP.last_import_stats
+                    importer.import_skp(tex_fixture, doc, merge=False, textures=arg_val)
+                stats = importer.last_import_stats
                 assert stats["import_textures"] is want_tex, (pref_val, arg_val, stats)
                 has_store = any(getattr(o, "IsSketchUpTextureStore", False) for o in doc.Objects)
                 has_fp = any(o.TypeId == "Part::FeaturePython" for o in doc.Objects)
@@ -335,8 +336,8 @@ def check_off_identical_to_main():
                 doc_def = App.newDocument("OffDefault")
                 doc_exp = App.newDocument("OffExplicit")
                 try:
-                    importSKP.import_skp(fpath, doc_def, **kw)
-                    snap_def = _doc_snapshot(doc_def, importSKP.last_import_stats)
+                    importer.import_skp(fpath, doc_def, **kw)
+                    snap_def = _doc_snapshot(doc_def, importer.last_import_stats)
                     for o in doc_def.Objects:
                         assert o.TypeId != "Part::FeaturePython", (fname, layout_label, o.Name)
                         assert not getattr(o, "IsSketchUpTextureStore", False), (fname, layout_label, o.Name)
@@ -349,8 +350,8 @@ def check_off_identical_to_main():
                         ):
                             assert forbidden_prop not in o.PropertiesList, (fname, layout_label, o.Name, forbidden_prop)
 
-                    importSKP.import_skp(fpath, doc_exp, textures=False, **kw)
-                    snap_exp = _doc_snapshot(doc_exp, importSKP.last_import_stats)
+                    importer.import_skp(fpath, doc_exp, textures=False, **kw)
+                    snap_exp = _doc_snapshot(doc_exp, importer.last_import_stats)
                     assert snap_def == snap_exp, f"{fname} ({layout_label}): textures=None != textures=False"
 
                     if main_mod is not None and fname not in NOT_LIKE_BASELINE:
@@ -389,7 +390,7 @@ def _eval_uv_record_side(side_entry, mats_dict, local_pt_in):
     basis_raw = side_entry[2]
     uv_xf = tuple(side_entry[3]) if side_entry[3] is not None else None
     inv_m12 = side_entry[4]
-    p_def = importSKP._apply_m12(inv_m12, local_pt_in)
+    p_def = textures._apply_m12(inv_m12, local_pt_in)
     xr, yr = face_uv_basis((float(basis_raw[0]), float(basis_raw[1]), float(basis_raw[2])))
     return compute_face_uv(p_def, xr, yr, uv_xf, tw, th)
 
@@ -410,8 +411,8 @@ def check_selective_promotion_and_feature_parity():
             for merge_mode in (False, True):
                 doc = App.newDocument()
                 try:
-                    importSKP.import_skp(upath, doc, merge=merge_mode, textures=True)
-                    stats = importSKP.last_import_stats
+                    importer.import_skp(upath, doc, merge=merge_mode, textures=True)
+                    stats = importer.last_import_stats
                     assert stats["textured_objects"] == 0, (upath, merge_mode, stats)
                     assert not [o for o in doc.Objects if o.TypeId == "Part::FeaturePython"], upath
                     assert not [o for o in doc.Objects if getattr(o, "IsSketchUpTextureStore", False)], upath
@@ -430,10 +431,10 @@ def check_selective_promotion_and_feature_parity():
             doc_off = App.newDocument("ParityOff")
             doc_on = App.newDocument("ParityOn")
             try:
-                importSKP.import_skp(fpath, doc_off, textures=False, **kw)
-                stats_off = dict(importSKP.last_import_stats)
-                importSKP.import_skp(fpath, doc_on, textures=True, **kw)
-                stats_on = dict(importSKP.last_import_stats)
+                importer.import_skp(fpath, doc_off, textures=False, **kw)
+                stats_off = dict(importer.last_import_stats)
+                importer.import_skp(fpath, doc_on, textures=True, **kw)
+                stats_on = dict(importer.last_import_stats)
 
                 stores = [o for o in doc_on.Objects if getattr(o, "IsSketchUpTextureStore", False)]
                 assert len(stores) == 1, (fname, kw, len(stores))
@@ -512,8 +513,8 @@ def check_selective_promotion_and_feature_parity():
 
         doc = App.newDocument()
         try:
-            importSKP.import_skp(skp_box, doc, merge=False, solids=True, textures=True)
-            stats = importSKP.last_import_stats
+            importer.import_skp(skp_box, doc, merge=False, solids=True, textures=True)
+            stats = importer.last_import_stats
             assert stats["solids_built"] == 2 and stats["textured_objects"] == 1, stats
             by_lbl = {o.Label: o for o in doc.Objects if hasattr(o, "Shape") and o.TypeId.startswith("Part::")}
             assert by_lbl["TexBox geometry"].TypeId == "Part::FeaturePython"
@@ -558,17 +559,17 @@ def check_deduplication_uvs_formats_and_colorize():
             os.chdir(prev)
 
         doc = App.newDocument()
-        orig_write_pack = importSKP._write_store_pack
+        orig_write_pack = textures._write_store_pack
         pack_writes = [0]
 
         def counting_write_pack(*args, **kwargs):
             pack_writes[0] += 1
             return orig_write_pack(*args, **kwargs)
 
-        importSKP._write_store_pack = counting_write_pack
+        textures._write_store_pack = counting_write_pack
         try:
-            importSKP.import_skp(multi_skp, doc, merge=False, textures=True)
-            stats = importSKP.last_import_stats
+            importer.import_skp(multi_skp, doc, merge=False, textures=True)
+            stats = importer.last_import_stats
             assert stats["textures_loaded"] == 1 and stats["textured_materials"] == 4, stats
             assert stats["textured_objects"] == 25, stats
             # Single pack write across all 25 textured definitions (#43 review point 2)!
@@ -577,14 +578,14 @@ def check_deduplication_uvs_formats_and_colorize():
             ed_modes = sample_fp.getEditorMode("SketchUpFaceUVsJSON")
             assert "Hidden" in ed_modes, f"SketchUpFaceUVsJSON should be hidden, got {ed_modes}"
             # Import a second time into the SAME document -> still 1 store and 1 image blob!
-            importSKP.import_skp(multi_skp, doc, merge=True, textures=True)
+            importer.import_skp(multi_skp, doc, merge=True, textures=True)
             stores = [o for o in doc.Objects if getattr(o, "IsSketchUpTextureStore", False)]
             assert len(stores) == 1, len(stores)
             with zipfile.ZipFile(stores[0].TexturePack, "r") as zf:
                 names = zf.namelist()
                 assert len(names) == 1 and zf.read(names[0]) == png_bytes, len(names)
         finally:
-            importSKP._write_store_pack = orig_write_pack
+            textures._write_store_pack = orig_write_pack
             App.closeDocument(doc.Name)
 
     # 2. All 4 non-PNG/JPEG 2021 fixture formats from openskp (BMP, GIF, TGA, TIFF)
@@ -596,29 +597,29 @@ def check_deduplication_uvs_formats_and_colorize():
     ):
         doc = App.newDocument()
         try:
-            importSKP.import_skp(os.path.join(FIXTURES_DIR, fmt_fixture), doc, merge=True, textures=True)
-            stats = importSKP.last_import_stats
+            importer.import_skp(os.path.join(FIXTURES_DIR, fmt_fixture), doc, merge=True, textures=True)
+            stats = importer.last_import_stats
             assert stats["textures_loaded"] == 1 and stats["textures_failed"] == 0, (fmt_fixture, stats)
             assert stats["textured_objects"] == 1, (fmt_fixture, stats)
             store = [o for o in doc.Objects if getattr(o, "IsSketchUpTextureStore", False)][0]
-            mats_dict, blobs_dict = importSKP._read_store_pack(store)
+            mats_dict, blobs_dict = textures._read_store_pack(store)
             assert len(mats_dict) == 1 and len(blobs_dict) == 1
             mk, minfo = next(iter(mats_dict.items()))
-            gl_tup = importSKP._decode_gl_texture_tuple(minfo["tex_id"], blobs_dict[minfo["tex_id"]], minfo)
+            gl_tup = textures._decode_gl_texture_tuple(minfo["tex_id"], blobs_dict[minfo["tex_id"]], minfo)
             assert gl_tup is not None and gl_tup[0] > 0 and gl_tup[1] > 0, (fmt_fixture, gl_tup)
         finally:
             App.closeDocument(doc.Name)
 
     # 3. Exact SDK ground-truth UVs on both textures_uv_2017.skp and textures_uv_2021.skp
-    mm = importSKP.INCH_TO_MM
+    mm = importer.INCH_TO_MM
     for fname in ("textures_uv_2017.skp", "textures_uv_2021.skp"):
         fpath = os.path.join(FIXTURES_DIR, fname)
         for merge_mode in (False, True):
             doc = App.newDocument()
             try:
-                importSKP.import_skp(fpath, doc, merge=merge_mode, textures=True)
+                importer.import_skp(fpath, doc, merge=merge_mode, textures=True)
                 store = [o for o in doc.Objects if getattr(o, "IsSketchUpTextureStore", False)][0]
-                mats_dict, blobs_dict = importSKP._read_store_pack(store)
+                mats_dict, blobs_dict = textures._read_store_pack(store)
                 # 3 materials (MatChecker, MatStripesCutout, MatGlassTex) sharing 2 PNGs!
                 assert len(blobs_dict) == 2 and len(mats_dict) == 3, (fname, len(blobs_dict), len(mats_dict))
 
@@ -715,18 +716,18 @@ def check_deduplication_uvs_formats_and_colorize():
 
         doc = App.newDocument()
         try:
-            importSKP.import_skp(col_with_faces, doc, merge=True, textures=True)
-            stats = importSKP.last_import_stats
+            importer.import_skp(col_with_faces, doc, merge=True, textures=True)
+            stats = importer.last_import_stats
             # 4 materials sharing 1 embedded PNG!
             assert stats["textures_loaded"] == 1 and stats["textured_materials"] == 4, stats
             store = [o for o in doc.Objects if getattr(o, "IsSketchUpTextureStore", False)][0]
-            mats_dict, blobs_dict = importSKP._read_store_pack(store)
+            mats_dict, blobs_dict = textures._read_store_pack(store)
             assert len(blobs_dict) == 1 and len(mats_dict) == 4
             by_name = {v["name"]: v for v in mats_dict.values()}
             for mname, (want_px, want_op) in SDK_COLORIZE_RGB_AND_OPACITY.items():
                 minfo = by_name[mname]
                 assert abs(minfo["opacity"] - want_op) < 1e-6, (mname, minfo)
-                w, h, nc, gl_bytes = importSKP._decode_gl_texture_tuple(
+                w, h, nc, gl_bytes = textures._decode_gl_texture_tuple(
                     minfo["tex_id"], blobs_dict[minfo["tex_id"]], minfo
                 )
                 assert (w, h) == (2, 1), (w, h)
@@ -752,8 +753,8 @@ def check_export_round_trip():
                 out_skp = os.path.join(tmp, f"rt_{int(merge_mode)}_{fname}")
                 try:
                     cwd_before = os.getcwd()
-                    importSKP.import_skp(src_path, doc, merge=merge_mode, textures=True)
-                    importSKP.export(list(doc.Objects), out_skp)
+                    importer.import_skp(src_path, doc, merge=merge_mode, textures=True)
+                    exporter.export(list(doc.Objects), out_skp)
                     assert os.getcwd() == cwd_before, "export() must not change current working directory"
                     _scan_skp_no_private_strings(out_skp, check_no_drive_letters=True)
                     rt = openskp.SkpFile.open(out_skp).parse()
@@ -809,21 +810,21 @@ def check_export_round_trip():
 
         # Moved + rotated textured Part::FeaturePython (#43 review point 1):
         # _unplaced_shape strips Placement (no double offset) and exported UVs stay locked (no UV swim)!
-        mm = importSKP.INCH_TO_MM
+        mm = importer.INCH_TO_MM
         mv_doc = App.newDocument("MovedRotatedExport")
         try:
-            importSKP.import_skp(os.path.join(FIXTURES_DIR, "textures_uv_2017.skp"), mv_doc, merge=True, textures=True)
+            importer.import_skp(os.path.join(FIXTURES_DIR, "textures_uv_2017.skp"), mv_doc, merge=True, textures=True)
             mv_obj = [o for o in mv_doc.Objects if o.TypeId == "Part::FeaturePython"][0]
             orig_bb = mv_obj.Shape.BoundBox
             mv_obj.Placement = App.Placement(
                 App.Vector(10.0 * mm, -5.0 * mm, 3.0 * mm),
                 App.Rotation(App.Vector(0.0, 0.0, 1.0), 90.0),
             )
-            unpl = importSKP._unplaced_shape(mv_obj)
+            unpl = textures._unplaced_shape(mv_obj)
             assert unpl.isPartner(mv_obj.Shape), "unplaced shape wrapper must share the same OCCT TShape (isPartner)"
             assert abs(unpl.BoundBox.XMin - orig_bb.XMin) < 1e-4 and abs(unpl.BoundBox.ZMax - orig_bb.ZMax) < 1e-4
             mv_skp = os.path.join(tmp, "moved_rotated_rt.skp")
-            importSKP.export(list(mv_doc.Objects), mv_skp)
+            exporter.export(list(mv_doc.Objects), mv_skp)
             _scan_skp_no_private_strings(mv_skp, check_no_drive_letters=True)
             mv_rt = openskp.SkpFile.open(mv_skp).parse()
             expected_moved_quad = {
@@ -859,13 +860,13 @@ def check_export_round_trip():
         # O(N) _build_three_uv_pins on 1,200 nearly collinear vertices + scale-relative 1 in face on 12,000 in tile:
         collinear_pts = [(float(i) * 0.01, 0.0, 0.0) for i in range(1199)] + [(6.0, 8.0, 0.0)]
         t_pins = time.perf_counter()
-        pins = importSKP._build_three_uv_pins(collinear_pts, collinear_pts, lambda p, _n=None: (p[0] * 0.5, p[1] * 0.25))
+        pins = exporter._build_three_uv_pins(collinear_pts, collinear_pts, lambda p, _n=None: (p[0] * 0.5, p[1] * 0.25))
         dt_pins = time.perf_counter() - t_pins
         assert pins is not None and len(pins) == 3 and dt_pins < 0.2, (pins, dt_pins)
 
         # 1 in x 1 in face mapped onto a 12,000 in x 12,000 in image with rotated positioned UVs (#43 review 2 point 10):
         quad_1in = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (0.0, 1.0, 0.0)]
-        huge_tile_pins = importSKP._build_three_uv_pins(
+        huge_tile_pins = exporter._build_three_uv_pins(
             quad_1in,
             quad_1in,
             lambda p, _n=None: ((0.8 * p[0] - 0.6 * p[1] + 5.0) / 12000.0, (0.6 * p[0] + 0.8 * p[1] + 3.0) / 12000.0),
@@ -874,21 +875,21 @@ def check_export_round_trip():
 
         ft_exp_doc = App.newDocument("ExportFaultTol")
         try:
-            importSKP.import_skp(os.path.join(FIXTURES_DIR, "textures_uv_2017.skp"), ft_exp_doc, merge=True, textures=True)
+            importer.import_skp(os.path.join(FIXTURES_DIR, "textures_uv_2017.skp"), ft_exp_doc, merge=True, textures=True)
             store = [o for o in ft_exp_doc.Objects if getattr(o, "IsSketchUpTextureStore", False)][0]
-            mats_d, blobs_d = importSKP._read_store_pack(store)
+            mats_d, blobs_d = textures._read_store_pack(store)
             keys = sorted(mats_d.keys())
             mats_d[keys[0]]["filename"] = ("long_texture_name_" * 20)[:296] + ".png"
             mats_d[keys[1]] = "corrupt_non_dict_entry"
             store.MaterialsJSON = json.dumps(mats_d)
-            importSKP._STORE_UNPACK_CACHE.clear()
-            importSKP._PROCESS_MAT_CACHE.clear()
+            textures._STORE_UNPACK_CACHE.clear()
+            textures._PROCESS_MAT_CACHE.clear()
             deep_dir = os.path.join(tmp, "deep_export_sub_" + ("d" * 40))
             os.makedirs(deep_dir, exist_ok=True)
             ft_out = os.path.join(deep_dir, "fault_tol_export.skp")
-            importSKP.export(list(ft_exp_doc.Objects), ft_out)
+            exporter.export(list(ft_exp_doc.Objects), ft_out)
             _scan_skp_no_private_strings(ft_out, check_no_drive_letters=True)
-            estats = importSKP.last_export_stats
+            estats = exporter.last_export_stats
             assert estats["materials_failed"] >= 1 and estats["faces_written"] >= 3, estats
             ft_rt = openskp.SkpFile.open(ft_out).parse()
             assert len(ft_rt.root.faces) >= 3 and any(m.texture is not None for m in ft_rt.materials)
@@ -914,7 +915,7 @@ def check_persistence_copy_undo_recompute_and_no_addon():
         try:
             doc.UndoMode = 1
             doc.openTransaction("Import SKP")
-            importSKP.import_skp(tmp_skp, doc, merge=False, textures=True)
+            importer.import_skp(tmp_skp, doc, merge=False, textures=True)
             doc.commitTransaction()
             os.remove(tmp_skp)
 
@@ -946,7 +947,7 @@ def check_persistence_copy_undo_recompute_and_no_addon():
             try:
                 p_objs = [o for o in re_paste.Objects if o.TypeId == "Part::FeaturePython"]
                 assert len(p_objs) == 1 and len(p_objs[0].Shape.Faces) == 3
-                p_mats, p_blobs = importSKP._resolve_object_materials_and_blobs(p_objs[0])
+                p_mats, p_blobs = textures._resolve_object_materials_and_blobs(p_objs[0])
                 assert len(p_mats) == 3 and len(p_blobs) == 2
             finally:
                 App.closeDocument(re_paste.Name)
@@ -969,10 +970,10 @@ def check_persistence_copy_undo_recompute_and_no_addon():
                 App.closeDocument(doc.Name)
 
         # Clear in-process caches before reopen so reopen proves true .FCStd self-containment!
-        importSKP._PROCESS_TEX_CACHE.clear()
-        importSKP._PROCESS_MAT_CACHE.clear()
-        importSKP._DECODED_GL_CACHE.clear()
-        importSKP._STORE_UNPACK_CACHE.clear()
+        textures._PROCESS_TEX_CACHE.clear()
+        textures._PROCESS_MAT_CACHE.clear()
+        textures._DECODED_GL_CACHE.clear()
+        textures._STORE_UNPACK_CACHE.clear()
 
         reopened = App.openDocument(fcstd_path)
         try:
@@ -982,12 +983,12 @@ def check_persistence_copy_undo_recompute_and_no_addon():
             assert len(fp_objs) == 3 and len(plain_objs) == 1, (len(fp_objs), len(plain_objs))
             stores = [o for o in reopened.Objects if getattr(o, "IsSketchUpTextureStore", False)]
             assert len(stores) == 1
-            mats_d, blobs_d = importSKP._read_store_pack(stores[0])
+            mats_d, blobs_d = textures._read_store_pack(stores[0])
             assert len(mats_d) == 3 and len(blobs_d) == 2
 
             # Re-exporting the reopened .FCStd back to .skp still writes all 3 textured materials!
             re_exp = os.path.join(tmp, "reopened_export.skp")
-            importSKP.export(list(reopened.Objects), re_exp)
+            exporter.export(list(reopened.Objects), re_exp)
             _scan_skp_no_private_strings(re_exp, check_no_drive_letters=True)
             rt_re = openskp.SkpFile.open(re_exp).parse()
             assert len([m for m in rt_re.materials if m.texture is not None]) == 3
@@ -995,7 +996,7 @@ def check_persistence_copy_undo_recompute_and_no_addon():
             App.closeDocument(reopened.Name)
 
         # Mid-import failure/cancel (#43 review 2 point 6): objects already built keep their TexturePack!
-        orig_place = importSKP._HierarchyImport._place
+        orig_place = importer._HierarchyImport._place
         cancel_doc = App.newDocument("PartialImportCancel")
         cancel_fcstd = os.path.join(tmp, "partial_cancel.FCStd")
         try:
@@ -1005,32 +1006,32 @@ def check_persistence_copy_undo_recompute_and_no_addon():
                     raise RuntimeError("simulated mid-import cancel")
                 return res
 
-            importSKP._HierarchyImport._place = _abort_second_place
+            importer._HierarchyImport._place = _abort_second_place
             raised_cancel = False
             try:
-                importSKP.import_skp(
+                importer.import_skp(
                     os.path.join(FIXTURES_DIR, "textures_uv_2017.skp"), cancel_doc, merge=False, textures=True
                 )
             except RuntimeError as exc:
                 assert "simulated mid-import cancel" in str(exc)
                 raised_cancel = True
             assert raised_cancel
-            assert not importSKP._ACTIVE_IMPORT_TEX_CTX_BY_DOC
+            assert not textures._ACTIVE_IMPORT_TEX_CTX_BY_DOC
             c_stores = [o for o in cancel_doc.Objects if getattr(o, "IsSketchUpTextureStore", False)]
             assert len(c_stores) == 1 and os.path.isfile(c_stores[0].TexturePack)
             cancel_doc.saveAs(cancel_fcstd)
         finally:
-            importSKP._HierarchyImport._place = orig_place
+            importer._HierarchyImport._place = orig_place
             App.closeDocument(cancel_doc.Name)
 
-        importSKP._PROCESS_TEX_CACHE.clear()
-        importSKP._PROCESS_MAT_CACHE.clear()
-        importSKP._STORE_UNPACK_CACHE.clear()
+        textures._PROCESS_TEX_CACHE.clear()
+        textures._PROCESS_MAT_CACHE.clear()
+        textures._STORE_UNPACK_CACHE.clear()
         re_cancel = App.openDocument(cancel_fcstd)
         try:
             c_fps = [o for o in re_cancel.Objects if o.TypeId == "Part::FeaturePython"]
             assert len(c_fps) >= 1
-            c_mats, c_blobs = importSKP._resolve_object_materials_and_blobs(c_fps[0])
+            c_mats, c_blobs = textures._resolve_object_materials_and_blobs(c_fps[0])
             assert len(c_mats) >= 1 and len(c_blobs) >= 1
         finally:
             App.closeDocument(re_cancel.Name)
@@ -1067,7 +1068,7 @@ def check_persistence_copy_undo_recompute_and_no_addon():
 
         big_src = App.newDocument("BigPasteSrc")
         big_dst = App.newDocument("BigPasteDst")
-        orig_wp = importSKP._write_store_pack
+        orig_wp = textures._write_store_pack
         dst_writes = [0]
         try:
             src_blobs = {}
@@ -1088,11 +1089,11 @@ def check_persistence_copy_undo_recompute_and_no_addon():
                     "colorized": False,
                     "colorize_type": 0,
                 }
-            src_store = importSKP._ensure_document_texture_store(big_src, src_blobs, src_mats)
+            src_store = textures._ensure_document_texture_store(big_src, src_blobs, src_mats)
             # Evict process caches completely so ALL 40 x 1 MB textures must come from big_src's store!
-            importSKP._PROCESS_TEX_CACHE.clear()
-            importSKP._PROCESS_MAT_CACHE.clear()
-            importSKP._STORE_UNPACK_CACHE.clear()
+            textures._PROCESS_TEX_CACHE.clear()
+            textures._PROCESS_MAT_CACHE.clear()
+            textures._STORE_UNPACK_CACHE.clear()
 
             src_objs = []
             mks_sorted = sorted(src_mats.keys())
@@ -1111,7 +1112,7 @@ def check_persistence_copy_undo_recompute_and_no_addon():
                 fo.SketchUpFaceUVsJSON = json.dumps(
                     {"v": 1, "faces": [[["t", mk_c, [0.0, 0.0, 1.0], None, None], None, 0] for mk_c in chunk_mks]}
                 )
-                fo.Proxy = importSKP._TexturedObjectProxy(fo)
+                fo.Proxy = textures._TexturedObjectProxy(fo)
                 src_objs.append(fo)
             del src_blobs
 
@@ -1120,7 +1121,7 @@ def check_persistence_copy_undo_recompute_and_no_addon():
                     dst_writes[0] += 1
                 return orig_wp(st_o, md, bd)
 
-            importSKP._write_store_pack = _count_dst_wp
+            textures._write_store_pack = _count_dst_wp
             pasted_objs = [big_dst.copyObject(so, False) for so in src_objs]
             # Also add 1 incomplete object referencing a missing material key: its link must stay None!
             inc_obj = big_dst.addObject("Part::FeaturePython", "IncompletePaste")
@@ -1130,17 +1131,17 @@ def check_persistence_copy_undo_recompute_and_no_addon():
             inc_obj.SketchUpFaceUVsJSON = json.dumps(
                 {"v": 1, "faces": [[["t", "m_nonexistent_999", [0.0, 0.0, 1.0], None, None], None, 0]]}
             )
-            inc_obj.Proxy = importSKP._TexturedObjectProxy(inc_obj)
+            inc_obj.Proxy = textures._TexturedObjectProxy(inc_obj)
 
             big_dst.recompute()
             assert dst_writes[0] == 1, f"expected 1 TexturePack write on cross-doc paste, got {dst_writes[0]}"
             for po in pasted_objs:
                 assert po.SketchUpTextureStore is not None
             assert inc_obj.SketchUpTextureStore is None, "incomplete pasted object must keep SketchUpTextureStore=None"
-            dst_mats, dst_blobs = importSKP._read_store_pack(pasted_objs[0].SketchUpTextureStore)
+            dst_mats, dst_blobs = textures._read_store_pack(pasted_objs[0].SketchUpTextureStore)
             assert len(dst_mats) == 40 and len(dst_blobs) == 40, (len(dst_mats), len(dst_blobs))
         finally:
-            importSKP._write_store_pack = orig_wp
+            textures._write_store_pack = orig_wp
             App.closeDocument(big_src.Name)
             App.closeDocument(big_dst.Name)
 
@@ -1157,7 +1158,7 @@ def check_persistence_copy_undo_recompute_and_no_addon():
                 f"repo = {REPO_DIR!r}\n"
                 "sys.path[:] = [p for p in sys.path if os.path.abspath(p or '.') != os.path.abspath(repo)]\n"
                 "try:\n"
-                "    import importSKP\n"
+                "    import freecad.openskp_importer.importer\n"
                 "    addon_present = True\n"
                 "except ImportError:\n"
                 "    addon_present = False\n"
@@ -1249,8 +1250,8 @@ def check_fault_tolerance():
                 printed.clear()
                 doc = App.newDocument()
                 try:
-                    importSKP.import_skp(fault_skp, doc, merge=merge_mode, textures=True)
-                    stats = importSKP.last_import_stats
+                    importer.import_skp(fault_skp, doc, merge=merge_mode, textures=True)
+                    stats = importer.last_import_stats
                     assert stats["faces_built"] == 4, (merge_mode, stats)
                     assert stats["textures_loaded"] == 1 and stats["textures_failed"] == 3, (merge_mode, stats)
                     tex_warns = [w for w in stats["warnings"] if "failed to read" in w]
@@ -1287,26 +1288,26 @@ def check_mirrored_curved_memory_and_damaged_fcstd():
     - Point 9: Non-dict MaterialsJSON / SketchUpFaceUVsJSON ('[1]') and >32,767-px image
       headers never crash or over-allocate.
     """
-    mm = importSKP.INCH_TO_MM
+    mm = importer.INCH_TO_MM
     mir_path = os.path.join(FIXTURES_DIR, "textures_mirrored_2017.skp")
 
     # 1. Mirrored placements (Point 5)
     doc_off = App.newDocument("MirroredOff")
     doc_on = App.newDocument("MirroredOn")
     try:
-        importSKP.import_skp(mir_path, doc_off, merge=False, textures=False)
-        st_off = dict(importSKP.last_import_stats)
+        importer.import_skp(mir_path, doc_off, merge=False, textures=False)
+        st_off = dict(importer.last_import_stats)
         assert st_off["links"] == 4 and st_off.get("mirrored_copies", 0) == 0, st_off
 
-        importSKP.import_skp(mir_path, doc_on, merge=False, textures=True)
-        st_on = dict(importSKP.last_import_stats)
+        importer.import_skp(mir_path, doc_on, merge=False, textures=True)
+        st_on = dict(importer.last_import_stats)
         assert st_on["links"] == 2 and st_on.get("mirrored_copies", 0) == 2, st_on
 
         links_on = {o.Label: o for o in doc_on.Objects if o.TypeId == "App::Link"}
         assert set(links_on.keys()) == {"Card_Normal", "Plain_MirrorX"}, set(links_on.keys())
 
         store = [o for o in doc_on.Objects if getattr(o, "IsSketchUpTextureStore", False)][0]
-        mats_dict, _ = importSKP._read_store_pack(store)
+        mats_dict, _ = textures._read_store_pack(store)
         copies = {o.Label: o for o in doc_on.Objects if "(mirrored copy)" in o.Label}
         assert set(copies.keys()) == {"Card_MirrorX (mirrored copy)", "Card_MirrorZ (mirrored copy)"}, set(copies.keys())
 
@@ -1318,7 +1319,7 @@ def check_mirrored_curved_memory_and_damaged_fcstd():
         assert getattr(mx_obj, "SketchUpInstanceName", None) == "Card_MirrorX"
         mx_rec = json.loads(mx_obj.SketchUpFaceUVsJSON)["faces"][0]
         mx_bf = mx_obj.Shape.Faces[0]
-        mx_bn = importSKP._brep_face_normal_tuple(mx_bf)
+        mx_bn = textures._brep_face_normal_tuple(mx_bf)
         mx_fn = (-mx_bn[0], -mx_bn[1], -mx_bn[2]) if mx_rec[2] else mx_bn
         assert mx_fn[2] > 0.99, ("Card_MirrorX front normal should point +Z", mx_fn)
         assert mats_dict[mx_rec[0][1]]["name"] == "MatFrontQuad"
@@ -1333,7 +1334,7 @@ def check_mirrored_curved_memory_and_damaged_fcstd():
         assert getattr(mz_obj, "SketchUpInstanceName", None) == "Card_MirrorZ"
         mz_rec = json.loads(mz_obj.SketchUpFaceUVsJSON)["faces"][0]
         mz_bf = mz_obj.Shape.Faces[0]
-        mz_bn = importSKP._brep_face_normal_tuple(mz_bf)
+        mz_bn = textures._brep_face_normal_tuple(mz_bf)
         mz_fn = (-mz_bn[0], -mz_bn[1], -mz_bn[2]) if mz_rec[2] else mz_bn
         assert mz_fn[2] < -0.99, ("Card_MirrorZ front normal should point -Z", mz_fn)
     finally:
@@ -1382,10 +1383,10 @@ def check_mirrored_curved_memory_and_damaged_fcstd():
         openskp.SkpFile.parse = _inject_sheared_text
         mtag_doc = App.newDocument("MirroredMultiTag")
         try:
-            importSKP.import_skp(mtag_skp, mtag_doc, merge=False, annotations=True, textures=True)
-            mt_stats = importSKP.last_import_stats
+            importer.import_skp(mtag_skp, mtag_doc, merge=False, annotations=True, textures=True)
+            mt_stats = importer.last_import_stats
             assert mt_stats.get("mirrored_copies") == 1 and mt_stats["sheared_copies"] == 1, mt_stats
-            if importSKP._draft_available():
+            if importer._draft_available():
                 # 1 text placed in world space for ShearedAnnot + 1 in AnnotOnlyDef's component definition!
                 assert mt_stats["texts_built"] == 2, mt_stats
             wing_part = [o for o in mtag_doc.Objects if o.Label == "LeftWing (mirrored copy)"][0]
@@ -1438,21 +1439,21 @@ def check_mirrored_curved_memory_and_damaged_fcstd():
         openskp.SkpFile.parse = cyl_patched_parse
         cyl_doc = App.newDocument("TexturedCylinder")
         try:
-            importSKP.import_skp(
+            importer.import_skp(
                 os.path.join(FIXTURES_DIR, "cylinder_2017.skp"),
                 cyl_doc,
                 merge=True,
                 curved_surfaces=True,
                 textures=True,
             )
-            cstats = importSKP.last_import_stats
+            cstats = importer.last_import_stats
             assert cstats["cylinders_built"] == 1 and cstats["textured_objects"] == 1, cstats
             cyl_obj = [o for o in cyl_doc.Objects if o.TypeId == "Part::FeaturePython"][0]
             assert len(cyl_obj.Shape.Faces) == 1 and isinstance(cyl_obj.Shape.Faces[0].Surface, Part.Cylinder)
             openskp.SkpFile.parse = orig_parse
 
             cyl_out = os.path.join(tmp, "cyl_exported.skp")
-            importSKP.export(list(cyl_doc.Objects), cyl_out)
+            exporter.export(list(cyl_doc.Objects), cyl_out)
             _scan_skp_no_private_strings(cyl_out, check_no_drive_letters=True)
             cyl_rt = openskp.SkpFile.open(cyl_out).parse()
             assert len(cyl_rt.root.faces) >= 12
@@ -1472,19 +1473,22 @@ def check_mirrored_curved_memory_and_damaged_fcstd():
             App.closeDocument(cyl_doc.Name)
 
     # 3. Byte-bounded caches + lazy large pack + document-close release (Point 2)
-    bc = importSKP._ByteBoundedCache(1024)
+    bc = textures._ByteBoundedCache(1024)
     bc.put("a", b"x" * 700, 700, doc_uid=("D1", "u1"))
     bc.put("b", b"y" * 700, 700, doc_uid=("D1", "u1"))
     assert "a" not in bc and "b" in bc and bc.total_bytes == 700
     bc.release_doc(("D1", "u1"))
     assert len(bc) == 0 and bc.total_bytes == 0
 
+    assert 'freecad.openskp_importer.view_providers' not in sys.modules, (
+        'headless texture tests must never import Coin view_providers'
+    )
+    assert 'pivy' not in sys.modules, 'headless texture tests must never import pivy'
     for c_inst in (
-        importSKP._PROCESS_TEX_CACHE,
-        importSKP._PROCESS_MAT_CACHE,
-        importSKP._DECODED_GL_CACHE,
-        importSKP._STORE_UNPACK_CACHE,
-        importSKP._COIN_TEX_NODE_CACHE,
+        textures._PROCESS_TEX_CACHE,
+        textures._PROCESS_MAT_CACHE,
+        textures._DECODED_GL_CACHE,
+        textures._STORE_UNPACK_CACHE,
     ):
         assert c_inst.total_bytes == 0, f"cache not empty when all docs closed: {c_inst.total_bytes}"
 
@@ -1495,11 +1499,11 @@ def check_mirrored_curved_memory_and_damaged_fcstd():
 
     huge_ihdr = struct.pack(">IIBBBBB", 40000, 40000, 8, 6, 0, 0, 0)
     huge_png = b"\x89PNG\r\n\x1a\n" + _ck(b"IHDR", huge_ihdr) + _ck(b"IDAT", zlib.compress(b"\x00\x00\x00\x00\x00")) + _ck(b"IEND", b"")
-    assert importSKP._decode_qimage_rgba(huge_png, "huge.png") is None
+    assert textures._decode_qimage_rgba(huge_png, "huge.png") is None
 
     dmg_doc = App.newDocument("DamagedFCStd")
     try:
-        importSKP.import_skp(os.path.join(FIXTURES_DIR, "textures_uv_2017.skp"), dmg_doc, merge=True, textures=True)
+        importer.import_skp(os.path.join(FIXTURES_DIR, "textures_uv_2017.skp"), dmg_doc, merge=True, textures=True)
         d_store = [o for o in dmg_doc.Objects if getattr(o, "IsSketchUpTextureStore", False)][0]
         d_fp = [o for o in dmg_doc.Objects if o.TypeId == "Part::FeaturePython"][0]
         for bad_mats, bad_uvs in (
@@ -1515,23 +1519,23 @@ def check_mirrored_curved_memory_and_damaged_fcstd():
         ):
             d_store.MaterialsJSON = bad_mats
             d_fp.SketchUpFaceUVsJSON = bad_uvs
-            importSKP._STORE_UNPACK_CACHE.clear()
-            parsed_bad = importSKP._parse_face_uvs_payload(bad_uvs)
+            textures._STORE_UNPACK_CACHE.clear()
+            parsed_bad = textures._parse_face_uvs_payload(bad_uvs)
             if bad_uvs == "[1]":
                 assert parsed_bad is None
             else:
                 # Bad side entries are skipped per-record rather than dropping the whole payload
                 assert parsed_bad is not None and parsed_bad["faces"] == [(None, None, 0)], parsed_bad
-            assert importSKP._initial_side_diffuse_rgba(
+            assert textures._initial_side_diffuse_rgba(
                 ["t", {"dict": 1}, None, None, None], {"m": {"rgba": ["txt", 0, 0, 255]}}
-            ) == importSKP._DEFAULT_FACE_RGBA
-            assert importSKP._initial_side_diffuse_rgba(
+            ) == textures._DEFAULT_FACE_RGBA
+            assert textures._initial_side_diffuse_rgba(
                 ["t", "m_txt", None, None, None], {"m_txt": {"rgba": ["txt", "bad", None, 255], "opacity": "nan"}}
             ) is not None
             dmg_doc.recompute()
             with tempfile.TemporaryDirectory() as tmp:
                 dmg_skp = os.path.join(tmp, "damaged_out.skp")
-                importSKP.export(list(dmg_doc.Objects), dmg_skp)
+                exporter.export(list(dmg_doc.Objects), dmg_skp)
                 assert os.path.isfile(dmg_skp)
     finally:
         App.closeDocument(dmg_doc.Name)
@@ -1571,7 +1575,7 @@ def check_review3_fallbacks_pack_warning_and_paste_scaling():
     n_large = 160000
     raw_large = '{"v":1,"faces":[' + ",".join([rec_str] * n_large) + "]}"
     assert len(raw_large) > 35 * 1024 * 1024, len(raw_large)
-    parsed_large = importSKP._parse_face_uvs_payload(raw_large)
+    parsed_large = textures._parse_face_uvs_payload(raw_large)
     assert parsed_large is not None and len(parsed_large["faces"]) == n_large
     del raw_large, parsed_large
     gc.collect()
@@ -1580,7 +1584,7 @@ def check_review3_fallbacks_pack_warning_and_paste_scaling():
     uv_path = os.path.join(FIXTURES_DIR, "textures_uv_2017.skp")
     nan_doc = App.newDocument("PartialNaNExport")
     try:
-        importSKP.import_skp(uv_path, nan_doc, merge=True, textures=True)
+        importer.import_skp(uv_path, nan_doc, merge=True, textures=True)
         fp_m = [o for o in nan_doc.Objects if o.TypeId == "Part::FeaturePython"][0]
         orig_payload = json.loads(fp_m.SketchUpFaceUVsJSON)
         assert len(orig_payload["faces"]) >= 2
@@ -1588,7 +1592,7 @@ def check_review3_fallbacks_pack_warning_and_paste_scaling():
         bad_payload = json.loads(fp_m.SketchUpFaceUVsJSON)
         bad_payload["faces"][0][0][3] = [float("nan")] + [0.0] * 8
         raw_with_nan = json.dumps(bad_payload, allow_nan=True)
-        repaired = importSKP._parse_face_uvs_payload(raw_with_nan)
+        repaired = textures._parse_face_uvs_payload(raw_with_nan)
         assert repaired is not None and len(repaired["faces"]) == len(orig_payload["faces"])
         assert repaired["faces"][0][0] is None  # bad face skipped
         assert repaired["faces"][1][0] is not None and repaired["faces"][1][0][0] == "t"  # good face preserved!
@@ -1596,7 +1600,7 @@ def check_review3_fallbacks_pack_warning_and_paste_scaling():
         fp_m.SketchUpFaceUVsJSON = raw_with_nan
         with tempfile.TemporaryDirectory() as tmp:
             nan_out = os.path.join(tmp, "partial_nan_rt.skp")
-            importSKP.export(list(nan_doc.Objects), nan_out)
+            exporter.export(list(nan_doc.Objects), nan_out)
             nan_rt = openskp.SkpFile.open(nan_out).parse()
             tex_mats_rt = [m for m in nan_rt.materials if m.texture is not None]
             assert len(tex_mats_rt) >= 2, [m.name for m in nan_rt.materials]
@@ -1604,7 +1608,7 @@ def check_review3_fallbacks_pack_warning_and_paste_scaling():
         App.closeDocument(nan_doc.Name)
 
     # 2. Must 2: Unwritable TexturePack surfaces warning in stats["warnings"] and Console
-    orig_write_pack = importSKP._write_store_pack
+    orig_write_pack = textures._write_store_pack
     orig_warn = App.Console.PrintWarning
     printed_warns = []
 
@@ -1616,23 +1620,23 @@ def check_review3_fallbacks_pack_warning_and_paste_scaling():
         raise OSError(28, "No space left on device")
 
     App.Console.PrintWarning = cap_warn
-    importSKP._write_store_pack = disk_full_write_pack
+    textures._write_store_pack = disk_full_write_pack
     pack_doc = App.newDocument("DiskFullPack")
     try:
-        importSKP.import_skp(uv_path, pack_doc, merge=True, textures=True)
-        p_stats = importSKP.last_import_stats
+        importer.import_skp(uv_path, pack_doc, merge=True, textures=True)
+        p_stats = importer.last_import_stats
         assert p_stats["faces_built"] >= 2, p_stats
         assert any("failed to write texture pack" in w and "No space left on device" in w for w in p_stats["warnings"]), p_stats["warnings"]
         assert any("failed to write texture pack" in w for w in printed_warns), printed_warns
     finally:
-        importSKP._write_store_pack = orig_write_pack
+        textures._write_store_pack = orig_write_pack
         App.Console.PrintWarning = orig_warn
         App.closeDocument(pack_doc.Name)
 
     # 3a. Bulk unresolved paste scales O(N) (300 pasted FeaturePython objects with unknown material key)
     scale_doc = App.newDocument("BulkUnresolvedPaste")
     try:
-        importSKP._clear_doc_texture_caches(scale_doc)
+        textures._clear_doc_texture_caches(scale_doc)
         box_sh = Part.makeBox(10.0, 10.0, 10.0)
         uv_unknown = json.dumps({
             "v": 1,
@@ -1646,7 +1650,7 @@ def check_review3_fallbacks_pack_warning_and_paste_scaling():
             fp_u.addProperty("App::PropertyString", "SketchUpFaceUVsJSON", "SketchUp", "")
             fp_u.Shape = box_sh
             fp_u.SketchUpFaceUVsJSON = uv_unknown
-            fp_u.Proxy = importSKP._TexturedObjectProxy(fp_u)
+            fp_u.Proxy = textures._TexturedObjectProxy(fp_u)
             fp_u.Proxy.execute(fp_u)
             created_fps.append(fp_u)
         dt_paste = time.perf_counter() - t0
@@ -1654,7 +1658,7 @@ def check_review3_fallbacks_pack_warning_and_paste_scaling():
 
         # Now add the texture store with m_unknown_future_store later -> all 300 objects resolve & link!
         png_b = _make_png_rgba(8, 8, lambda x, y: (40, 180, 220, 255))
-        late_store = importSKP._ensure_document_texture_store(
+        late_store = textures._ensure_document_texture_store(
             scale_doc,
             {"tid_late": png_b},
             {
@@ -1671,7 +1675,7 @@ def check_review3_fallbacks_pack_warning_and_paste_scaling():
                 }
             },
         )
-        importSKP._notify_texture_store_updated(late_store)
+        textures._notify_texture_store_updated(late_store)
         assert all(o.SketchUpTextureStore == late_store for o in created_fps)
     finally:
         App.closeDocument(scale_doc.Name)
@@ -1704,8 +1708,8 @@ def check_review3_fallbacks_pack_warning_and_paste_scaling():
         d_off = App.newDocument("HidMirOff")
         d_on = App.newDocument("HidMirOn")
         try:
-            importSKP.import_skp(hm_skp, d_off, merge=False, textures=False)
-            importSKP.import_skp(hm_skp, d_on, merge=False, textures=True)
+            importer.import_skp(hm_skp, d_off, merge=False, textures=False)
+            importer.import_skp(hm_skp, d_on, merge=False, textures=True)
             lnk = [o for o in d_off.Objects if o.TypeId == "App::Link"][0]
             mcopy = [o for o in d_on.Objects if "(mirrored copy)" in o.Label][0]
             assert mcopy.Visibility == lnk.Visibility, (mcopy.Visibility, lnk.Visibility)

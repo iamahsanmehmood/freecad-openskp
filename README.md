@@ -44,7 +44,7 @@ the component layout, solids, assemblies, curved surfaces, texts and dimensions,
 and textured materials, each with its default. They are the same parameters as
 under Tools > Edit parameters > `BaseApp/Preferences/Mod/OpenSKP`, named below;
 the page stores a value only when it differs from its default. Arguments passed
-to `importSKP.import_skp()` from Python override them.
+to `freecad.openskp_importer.importer.import_skp()` from Python override them.
 
 **Component hierarchy** (the default below 1,000 definitions): the model tree
 follows SketchUp's own structure, so each part can be inspected, measured or
@@ -93,7 +93,7 @@ set to `true` or `assemblies=True`) also keeps the component hierarchy unless
 always wins: open
 Tools > Edit parameters, go to `BaseApp/Preferences/Mod/OpenSKP`, and add a
 Boolean `MergeOnImport` set to `true` (always merged) or `false` (always keep
-the component hierarchy); from Python, pass `importSKP.import_skp(path, doc,
+the component hierarchy); from Python, pass `freecad.openskp_importer.importer.import_skp(path, doc,
 merge=True)` or `merge=False` to override both the preference and the automatic
 threshold.
 
@@ -433,7 +433,7 @@ of failing with a traceback.
 
 The core geometry pipeline (parse → walk scene graph → compose transforms →
 build B-rep faces) has been tested end-to-end against real `.skp` fixtures
-via FreeCAD's headless `freecadcmd`, calling `importSKP.import_skp()`
+via FreeCAD's headless `freecadcmd`, calling `freecad.openskp_importer.importer.import_skp()`
 directly:
 
 | Fixture | Faces | Loose edges | Result |
@@ -502,7 +502,7 @@ three ways - identity, a 2x/3x/0.5x non-uniform scale, and that same
 scale combined with a 90° rotation - with the expected world-space
 bounding box for each computed directly from the placement matrices,
 independent of any openskp/FreeCAD code. This caught a real bug (see
-`importSKP.py`'s own "Non-uniform scale" docstring section): without
+`freecad/openskp_importer/importer.py`'s own "Non-uniform scale" docstring section): without
 `checkScale=True` on `Shape.transformShape()`, FreeCAD/OCCT silently
 collapses non-uniform scale to its geometric mean, so a 2x/3x/0.5x
 placement came back a flat ~1.44x on every axis instead. Fixed, and

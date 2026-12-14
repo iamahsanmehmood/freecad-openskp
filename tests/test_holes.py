@@ -14,11 +14,12 @@ from types import SimpleNamespace
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _harness  # noqa: E402  - freecadcmd exits 0 on a failing script; see tests/_harness.py
+_harness.enable_repo_package()
 
 try:
     import FreeCAD as App  # noqa: E402
     import Part  # noqa: E402
-    import importSKP  # noqa: E402
+    from freecad.openskp_importer import importer  # noqa: E402
 except BaseException:
     _harness.die()
 
@@ -72,14 +73,14 @@ def check_square_holes():
     for label, hole in (("same winding", HOLE_A), ("opposite winding", list(reversed(HOLE_A)))):
         definition, face = definition_for([OUTER, hole])
         stats = {}
-        shape = importSKP._make_face_shape(definition, face, stats=stats)
+        shape = importer._make_face_shape(definition, face, stats=stats)
         check_face(shape, 100 * 100 - 30 * 30, [(35, 35, 0)], label)
         assert stats.get("holes_reoriented", 0) == (1 if label == "same winding" else 0), (label, stats)
     # One hole each way in the same face, and the whole face wound the other way round.
     for label, rings in (("mixed", [OUTER, HOLE_A, list(reversed(HOLE_B))]),
                          ("clockwise outer", [list(reversed(OUTER)), list(reversed(HOLE_A)), HOLE_B])):
         definition, face = definition_for(rings)
-        shape = importSKP._make_face_shape(definition, face)
+        shape = importer._make_face_shape(definition, face)
         check_face(shape, 100 * 100 - 30 * 30 - 20 * 20, [(35, 35, 0), (70, 70, 0)], label)
 
 
@@ -94,7 +95,7 @@ def check_circular_hole():
         is_full_circle=True, start_angle=0.0, end_angle=2 * math.pi,
     )
     stats = {}
-    shape = importSKP._make_face_shape(definition, face, curve_edge_counts={7: segments}, stats=stats)
+    shape = importer._make_face_shape(definition, face, curve_edge_counts={7: segments}, stats=stats)
     check_face(shape, 100 * 100 - math.pi * radius * radius, [(50, 50, 0)], "circular hole")
     assert stats.get("face_arcs_built") == 1 and stats.get("holes_reoriented") == 1, stats
     assert any(isinstance(e.Curve, Part.Circle) for e in shape.Faces[0].Edges), "the hole is not a true circle"
@@ -118,7 +119,7 @@ def check_file_import():
     expected = (100 * 50 - 20 * 39.5 - 30 * 20) * MM * MM
     for merge in (False, True):
         doc = App.newDocument(f"holes_{int(merge)}")
-        importSKP.import_skp(path, doc, merge=merge)
+        importer.import_skp(path, doc, merge=merge)
         faces = [f for o in doc.Objects if o.TypeId.startswith("Part::") and hasattr(o, "Shape")
                  for f in o.Shape.Faces]
         assert faces, f"merge={merge}: nothing imported"
