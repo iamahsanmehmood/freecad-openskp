@@ -1576,7 +1576,14 @@ class _TextureDocumentObserver:
             or uid in self._restoring_docs
         ):
             return
-        if getattr(doc, "Restoring", False) or getattr(doc, "Transacting", False):
+        # Document::importObjects() (used by copyObject and GUI Copy/Paste) sets
+        # BOTH Status::Restoring and Status::Importing while firing
+        # slotCreatedObject, whereas full .FCStd open sets Status::Restoring with
+        # Status::Importing == False. Skip only full-document restores and active
+        # undo/redo transactions.
+        if getattr(doc, "Transacting", False):
+            return
+        if getattr(doc, "Restoring", False) and not getattr(doc, "Importing", False):
             return
         doc_name = getattr(doc, "Name", "") or ""
         if not doc_name:
@@ -1738,6 +1745,14 @@ class _TextureDocumentObserver:
         uid = _doc_uid(doc)
         if uid in self._pending_docs:
             self._flush_doc(doc)
+
+    def slotUndoDocument(self, doc, *args):
+        if doc is not None:
+            self._pending_docs.pop(_doc_uid(doc), None)
+
+    def slotRedoDocument(self, doc, *args):
+        if doc is not None:
+            self._pending_docs.pop(_doc_uid(doc), None)
 
     def slotStartSaveDocument(self, doc, *args):
         if not App.GuiUp or doc is None:
