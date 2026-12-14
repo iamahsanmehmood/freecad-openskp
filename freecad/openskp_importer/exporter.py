@@ -513,7 +513,7 @@ def _matrix_to_skp_instance(matrix):
         matrix.A21, matrix.A22, matrix.A23,
         matrix.A31, matrix.A32, matrix.A33,
     )
-    if all(abs(a - b) <= 1e-12 for a, b in zip(m3, (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0))):
+    if all(abs(a - b) <= 1e-12 for a, b in zip(m3, (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0), strict=True)):
         m3 = None
     translation = (
         matrix.A14 / INCH_TO_MM,
@@ -1100,8 +1100,8 @@ def _write_extracted_faces(
                     stats["faces_written"] += 1
                     stats["hidden_faces_written"] += int(hidden)
                     continue
-                except Exception:
-                    pass
+                except Exception as exc:
+                    App.Console.PrintLog(f"openskp export: skipping non-planar/triangulated face: {exc}\n")
             stats["faces_skipped"] += 1
 
 def export(exportList, filename):
@@ -1245,9 +1245,9 @@ def export(exportList, filename):
     with open(filename, "wb") as f:
         f.write(builder.to_bytes())
 
-    print(
+    App.Console.PrintMessage(
         f"openskp export: {stats['definitions_written']} definitions, "
         f"{stats['instances_written']} instances, {stats['faces_written']} faces written, "
         f"{stats['faces_skipped']} skipped, {stats['objects_skipped']} objects skipped, "
-        f"{stats['materials_written']} materials, {stats['layers_written']} layers"
+        f"{stats['materials_written']} materials, {stats['layers_written']} layers\n"
     )

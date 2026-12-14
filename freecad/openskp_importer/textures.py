@@ -99,8 +99,8 @@ def _set_face_metadata_properties(obj, colors, face_materials, face_tags):
                 )
                 try:
                     obj.setEditorMode("SketchUpFaceColors", 2)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    App.Console.PrintLog(f"openskp: could not hide SketchUpFaceColors property: {exc}\n")
             obj.SketchUpFaceColors = [_format_face_color_key(c) for c in colors]
 
     if face_tags is not None and len(face_tags) == n_faces and any(face_tags):
@@ -121,8 +121,8 @@ def _brep_face_normal_tuple(brep_face):
         if n.Length > 1e-12:
             n.normalize()
             return (float(n.x), float(n.y), float(n.z))
-    except Exception:
-        pass
+    except Exception as exc:
+        App.Console.PrintLog(f"openskp: could not read B-rep face normal: {exc}\n")
     return None
 
 def _reorient_uv_record_for_face(uv_rec, brep_face):
@@ -146,8 +146,8 @@ def _reorient_uv_record_for_face(uv_rec, brep_face):
                     bn.normalize()
                     dot = bn.x * float(skp_n[4]) + bn.y * float(skp_n[5]) + bn.z * float(skp_n[6])
                     flipped = 1 if dot < 0.0 else 0
-            except Exception:
-                pass
+            except Exception as exc:
+                App.Console.PrintLog(f"openskp: could not evaluate curved face normal for UV orientation: {exc}\n")
         else:
             bn = _brep_face_normal_tuple(brep_face)
             if bn is not None:
@@ -1084,8 +1084,8 @@ def _has_active_transaction(doc):
         active = App.getActiveTransaction()
         if active and active[0]:
             return True
-    except Exception:
-        pass
+    except Exception as exc:
+        App.Console.PrintLog(f"openskp: could not query active transaction: {exc}\n")
     return False
 
 
@@ -1098,8 +1098,8 @@ def _purge_touched(obj):
     if callable(purge):
         try:
             purge()
-        except Exception:
-            pass
+        except Exception as exc:
+            App.Console.PrintLog(f"openskp: could not purge touched state: {exc}\n")
 
 
 def _notify_texture_store_updated(store_fp):
@@ -1333,8 +1333,8 @@ def _find_or_create_empty_texture_store(doc):
     for hidden_prop in ("IsSketchUpTextureStore", "MaterialsJSON"):
         try:
             store.setEditorMode(hidden_prop, 2)
-        except Exception:
-            pass
+        except Exception as exc:
+            App.Console.PrintLog(f"openskp: could not hide texture store property {hidden_prop}: {exc}\n")
     store.Proxy = _TextureStoreProxy()
     store.Visibility = False
     if App.GuiUp:
@@ -1825,8 +1825,8 @@ def _ensure_texture_doc_observer():
             obs = _TextureDocumentObserver()
             App.addDocumentObserver(obs)
             _TEXTURE_DOC_OBSERVER = obs
-        except Exception:
-            pass
+        except Exception as exc:
+            App.Console.PrintLog(f"openskp: could not register texture document observer: {exc}\n")
 
 def _collect_object_needed_mat_keys(fp):
     payload = _parse_face_uvs_payload(getattr(fp, "SketchUpFaceUVsJSON", "") or "")
@@ -1846,8 +1846,8 @@ def _find_doc_texture_store_fast(doc):
         cand = doc.getObject("OpenSKPTextures")
         if cand is not None and getattr(cand, "IsSketchUpTextureStore", False):
             return cand
-    except Exception:
-        pass
+    except Exception as exc:
+        App.Console.PrintLog(f"openskp: fast texture store lookup failed: {exc}\n")
     doc_uid = _doc_uid(doc)
     objs = getattr(doc, "Objects", ()) or ()
     neg_ent = _UNRESOLVED_MISSING_KEYS_BY_DOC.get(doc_uid)
@@ -2105,8 +2105,8 @@ def _sync_pasted_textures_for_document(doc, use_transaction=False):
         if opened_tx:
             try:
                 doc.abortTransaction()
-            except Exception:
-                pass
+            except Exception as abort_exc:
+                App.Console.PrintLog(f"openskp: could not abort paste texture transaction: {abort_exc}\n")
         raise
 
     if need_store_write and store is not None:
@@ -2146,8 +2146,8 @@ class _TexturedObjectProxy:
         _ensure_texture_doc_observer()
         try:
             fp.setEditorMode("SketchUpFaceUVsJSON", 2)
-        except Exception:
-            pass
+        except Exception as exc:
+            App.Console.PrintLog(f"openskp: could not hide SketchUpFaceUVsJSON on restore: {exc}\n")
         if App.GuiUp:
             self._ensure_gui_view_provider(fp, on_restore=True)
 
@@ -2224,8 +2224,8 @@ def _create_geometry_object(
         )
         try:
             obj.setEditorMode("SketchUpFaceUVsJSON", 2)
-        except Exception:
-            pass
+        except Exception as exc:
+            App.Console.PrintLog(f"openskp: could not hide SketchUpFaceUVsJSON property: {exc}\n")
         compact = {"v": 1, "faces": [[r[0], r[1], r[2]] for r in face_uvs]}
         if soft_midpoints:
             compact["soft"] = [

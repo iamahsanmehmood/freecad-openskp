@@ -11,6 +11,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Lint add-on with ruff and check package.xml matches CHANGELOG.md
+        run: |
+          python3 -m pip install --quiet ruff
+          ruff check freecad importSKP.py
+          python3 - <<'PYEOF'
+          import re, xml.etree.ElementTree as ET
+          ns = "https://wiki.freecad.org/Package_Metadata"
+          root = ET.parse("package.xml").getroot()
+          ver = root.find(f"{{{ns}}}version").text.strip()
+          dt = root.find(f"{{{ns}}}date").text.strip()
+          with open("CHANGELOG.md", encoding="utf-8") as fh:
+              m = re.search(r"^##\s+\[(\d+\.\d+\.\d+[^\]]*)\]\s*-\s*(\d{4}-\d{2}-\d{2})\s*$", fh.read(), re.M)
+          assert m is not None, "No released heading '## [X.Y.Z] - YYYY-MM-DD' found in CHANGELOG.md"
+          assert ver == m.group(1), f"package.xml <version>{ver}</version> != CHANGELOG.md {m.group(1)}"
+          assert dt == m.group(2), f"package.xml <date>{dt}</date> != CHANGELOG.md {m.group(2)}"
+          print(f"package.xml matches CHANGELOG.md release {ver} ({dt})")
+          PYEOF
+
       # FreeCAD isn't a normal pip package - it's tested against the real,
       # official Linux AppImage FreeCAD itself publishes on its GitHub
       # releases (extracted rather than run directly, since --appimage-extract

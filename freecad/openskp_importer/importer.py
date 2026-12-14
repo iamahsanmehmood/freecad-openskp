@@ -430,7 +430,7 @@ def _circle_arc_params(arc):
     radius = math.sqrt(sum(c * c for c in ax))
     if radius <= 0.0:
         return None
-    dot = sum(a * b for a, b in zip(ax, ay))
+    dot = sum(a * b for a, b in zip(ax, ay, strict=True))
     if abs(math.sqrt(sum(c * c for c in ay)) - radius) > 1e-6 * radius or abs(dot) > 1e-6 * radius * radius:
         return None  # an ellipse (a non-uniformly scaled arc), not a circle
     normal = App.Vector(
@@ -557,7 +557,7 @@ def _nonplanar_triangles(points):
     origin = sum(vectors, App.Vector()) / len(vectors)
     relative = [p - origin for p in vectors]
     normal = App.Vector()
-    for a, b in zip(relative, relative[1:] + relative[:1]):
+    for a, b in zip(relative, relative[1:] + relative[:1], strict=True):
         normal += a.cross(b)
     if normal.Length == 0:
         return None
@@ -612,7 +612,7 @@ def _nonplanar_triangles(points):
                 return None
     area2 = sum(
         a[0] * b[1] - b[0] * a[1]
-        for a, b in zip(coords, coords[1:] + coords[:1])
+        for a, b in zip(coords, coords[1:] + coords[:1], strict=True)
     )
     if abs(area2) <= eps:
         return None
@@ -683,7 +683,7 @@ def _make_curved_loop_wire(definition, loop, pts, curve_edge_counts):
     origin = sum(vecs, App.Vector()) / len(vecs)
     rel = [p - origin for p in vecs]
     loop_normal = App.Vector()
-    for a, b in zip(rel, rel[1:] + rel[:1]):
+    for a, b in zip(rel, rel[1:] + rel[:1], strict=True):
         loop_normal += a.cross(b)
     if loop_normal.Length <= 1e-12:
         return None
@@ -728,7 +728,7 @@ def _make_curved_loop_wire(definition, loop, pts, curve_edge_counts):
                 break
 
     runs = []
-    for (edge, vs, ve), p_start in zip(directed, vecs):
+    for (edge, vs, ve), p_start in zip(directed, vecs, strict=True):
         cid = edge.curve_id
         if cid is not None and runs and runs[-1][0] == cid:
             runs[-1][1].append((edge, vs, ve, p_start))
@@ -862,12 +862,12 @@ def _make_face_shape(definition, face, curve_edge_counts=None, stats=None):
                 if stats is not None:
                     stats["face_arcs_built"] = stats.get("face_arcs_built", 0) + curved_arc_count
                 return curved_face
-        except Exception:
-            pass
+        except Exception as exc:
+            App.Console.PrintLog(f"openskp: curved-arc face build failed, falling back to polyline wire: {exc}\n")
     try:
         return Part.Face(wires)
-    except Exception:
-        pass
+    except Exception as exc:
+        App.Console.PrintLog(f"openskp: planar Part.Face(wires) failed, falling back to triangulation: {exc}\n")
     # Preserve the existing handling of faces with holes. Triangulating such
     # boundaries needs a separate implementation; it is outside this fallback.
     if len(loops) != 1:
@@ -880,7 +880,7 @@ def _make_face_shape(definition, face, curve_edge_counts=None, stats=None):
     # _make_wire closes a polygon from its start vertices. Before repairing a
     # rejected face, ensure that this does not bridge missing source segments.
     loop = face.loops[0]
-    for (edge_id, sign), (next_id, next_sign) in zip(loop, loop[1:] + loop[:1]):
+    for (edge_id, sign), (next_id, next_sign) in zip(loop, loop[1:] + loop[:1], strict=True):
         edge, following = definition.edges[edge_id], definition.edges[next_id]
         end = edge.v2_id if sign >= 0 else edge.v1_id
         start = following.v1_id if next_sign >= 0 else following.v2_id
@@ -929,7 +929,7 @@ def _make_solids(faces, colors, stats, face_uvs=None, face_materials=None, face_
     indices_by_key = {}
     coms = []
     areas = []
-    for idx, (face, rgba) in enumerate(zip(faces, colors)):
+    for idx, (face, rgba) in enumerate(zip(faces, colors, strict=True)):
         key = _face_key(face)
         color_by_key.setdefault(key, rgba)
         if face_uvs is not None and idx < len(face_uvs):
@@ -1030,7 +1030,7 @@ def _make_solids(faces, colors, stats, face_uvs=None, face_materials=None, face_
     # A single self-closed curved face (such as a full Part.Sphere) has no
     # inter-face seam for sewShape() to wrap into sewn.Shells; promote its
     # 1-face closed shell directly.
-    for idx, (face, rgba) in enumerate(zip(faces, colors)):
+    for idx, (face, rgba) in enumerate(zip(faces, colors, strict=True)):
         if idx in used_indices or isinstance(face.Surface, Part.Plane):
             continue
         closed_solid = None
@@ -1062,7 +1062,7 @@ def _make_solids(faces, colors, stats, face_uvs=None, face_materials=None, face_
     out_uvs = list(solid_face_uvs) if face_uvs is not None else None
     out_mats = list(solid_face_mats) if face_materials is not None else None
     out_tags = list(solid_face_tags) if face_tags is not None else None
-    for idx, (face, rgba) in enumerate(zip(faces, colors)):
+    for idx, (face, rgba) in enumerate(zip(faces, colors, strict=True)):
         if idx not in used_indices:
             out_shapes.append(face)
             out_colors.append(rgba)
@@ -1343,7 +1343,7 @@ def _fit_cylinder_or_cone(definition, group_faces, curve_edge_counts):
         centroid = sum(vecs, App.Vector()) / len(vecs)
         rel = [v - centroid for v in vecs]
         nf = App.Vector()
-        for a, b in zip(rel, rel[1:] + rel[:1]):
+        for a, b in zip(rel, rel[1:] + rel[:1], strict=True):
             nf += a.cross(b)
         area_2 = nf.Length
         if area_2 <= 1e-12:
@@ -1489,7 +1489,7 @@ def _fit_sphere_center_radius(points_xyz):
         uz = sum(u[2] for u in dirs) / n
         jtj = [[0.0] * 3 for _ in range(3)]
         jtr = [0.0] * 3
-        for dist, (dux, duy, duz) in zip(dists, dirs):
+        for dist, (dux, duy, duz) in zip(dists, dirs, strict=True):
             jx, jy, jz = dux - ux, duy - uy, duz - uz
             res = dist - r_mean
             jrow = (jx, jy, jz)
@@ -1564,7 +1564,7 @@ def _fit_sphere(definition, group_faces, curve_edge_counts, edge_faces):
         centroid = sum(vecs, App.Vector()) / len(vecs)
         rel = [v - centroid for v in vecs]
         nf = App.Vector()
-        for a, b in zip(rel, rel[1:] + rel[:1]):
+        for a, b in zip(rel, rel[1:] + rel[:1], strict=True):
             nf += a.cross(b)
         area_2 = nf.Length
         if area_2 <= 1e-12:
@@ -1587,7 +1587,7 @@ def _fit_sphere(definition, group_faces, curve_edge_counts, edge_faces):
     boundary_eids = [eid for eid, cnt in edge_use_count.items() if cnt == 1]
     arcs = getattr(definition, "arcs", None) or {}
     if not boundary_eids:
-        xs, ys, zs = zip(*pts_xyz)
+        xs, ys, zs = zip(*pts_xyz, strict=True)
         if min(max(cs) - min(cs) for cs in (xs, ys, zs)) < 1.5 * radius:
             return None
         axis_dir = App.Vector(0.0, 0.0, 1.0)
@@ -1713,7 +1713,7 @@ def _fit_sphere(definition, group_faces, curve_edge_counts, edge_faces):
             b_mean = sum(b_vecs, App.Vector()) / len(b_vecs)
             b_rel = [v - b_mean for v in b_vecs]
             rim_n = App.Vector()
-            for a, b in zip(b_rel, b_rel[1:] + b_rel[:1]):
+            for a, b in zip(b_rel, b_rel[1:] + b_rel[:1], strict=True):
                 rim_n += a.cross(b)
             if rim_n.Length <= 1e-9:
                 return None
@@ -2180,7 +2180,7 @@ def _get_local_shape(
     if progress is not None:
         progress.next()
     elif len(shape_cache) % 200 == 0:
-        print(f"  ...{len(shape_cache)} unique definitions built so far")
+        App.Console.PrintLog(f"openskp: ...{len(shape_cache)} unique definitions built so far\n")
 
     return result
 
@@ -2385,7 +2385,7 @@ def _saved_view_axes(model):
     if cam is None:
         return None
     try:
-        sight = _unit(tuple(float(t) - float(e) for t, e in zip(cam.target, cam.eye)))
+        sight = _unit(tuple(float(t) - float(e) for t, e in zip(cam.target, cam.eye, strict=True)))
         if sight is None:
             return None
         right = _unit(_cross(sight, tuple(float(c) for c in cam.up)))
@@ -2753,8 +2753,8 @@ def _cleanup_new_orphans(doc, before_names):
         if name not in before_names and doc.getObject(name) is not None:
             try:
                 doc.removeObject(name)
-            except Exception:
-                pass
+            except Exception as exc:
+                App.Console.PrintLog(f"openskp: could not remove orphan object {name}: {exc}\n")
 
 def _attach_annotation_obj(doc, group_fn, obj, stats, count_key):
     if obj is None:
@@ -2764,8 +2764,8 @@ def _attach_annotation_obj(doc, group_fn, obj, stats, count_key):
     except Exception as exc:
         try:
             doc.removeObject(obj.Name)
-        except Exception:
-            pass
+        except Exception as rm_exc:
+            App.Console.PrintLog(f"openskp: could not remove unattached annotation {obj.Name}: {rm_exc}\n")
         stats[count_key] = max(0, stats.get(count_key, 0) - 1)
         _record_annotation_failure(stats, exc)
 
@@ -2806,8 +2806,8 @@ def _create_draft_text_obj(doc, txt, world_m13, stats, force_hidden=False, view_
                 try:
                     if float(vo.FontSize) < 10.0:
                         vo.FontSize = 35.0
-                except Exception:
-                    pass
+                except Exception as exc:
+                    App.Console.PrintLog(f"openskp: could not set text FontSize: {exc}\n")
         if txt.hidden or force_hidden:
             _hide_annotation_obj(obj)
         stats["texts_built"] += 1
@@ -2819,8 +2819,8 @@ def _create_draft_text_obj(doc, txt, world_m13, stats, force_hidden=False, view_
     finally:
         try:
             _restore_active_doc(switched, prev_name)
-        except Exception:
-            pass
+        except Exception as exc:
+            App.Console.PrintLog(f"openskp: could not restore active document after text creation: {exc}\n")
 
 @contextlib.contextmanager
 def _aligned_working_plane(p1_mm, p2_mm, plane_n):
@@ -2941,8 +2941,8 @@ def _create_draft_dimension_obj(doc, dim, world_m13, stats, force_hidden=False):
         if hasattr(obj, "Distance"):
             try:
                 obj.Distance = dist_mm
-            except Exception:
-                pass
+            except Exception as exc:
+                App.Console.PrintLog(f"openskp: could not set dimension Distance: {exc}\n")
         draft_override = _draft_dimension_override(dim.text)
         obj.Label = _draft_dimension_label(dim.text, dist_mm)
         obj.addProperty("App::PropertyString", "SketchUpAnnotationKind", "SketchUp", "SketchUp dimension kind")
@@ -2956,14 +2956,14 @@ def _create_draft_dimension_obj(doc, dim, world_m13, stats, force_hidden=False):
             if draft_override and hasattr(vo, "Override"):
                 try:
                     vo.Override = draft_override
-                except Exception:
-                    pass
+                except Exception as exc:
+                    App.Console.PrintLog(f"openskp: could not set dimension Override: {exc}\n")
             if hasattr(vo, "FontSize"):
                 try:
                     if float(vo.FontSize) < 10.0:
                         vo.FontSize = 35.0
-                except Exception:
-                    pass
+                except Exception as exc:
+                    App.Console.PrintLog(f"openskp: could not set dimension FontSize: {exc}\n")
         if dim.hidden or force_hidden:
             _hide_annotation_obj(obj)
         stats["dimensions_built"] += 1
@@ -2975,8 +2975,8 @@ def _create_draft_dimension_obj(doc, dim, world_m13, stats, force_hidden=False):
     finally:
         try:
             _restore_active_doc(switched, prev_name)
-        except Exception:
-            pass
+        except Exception as exc:
+            App.Console.PrintLog(f"openskp: could not restore active document after dimension creation: {exc}\n")
 
 def _build_subtree_has_annots(model, annots_by_def):
     """Returns the set of ``id(definition)`` whose own annotations or placed
@@ -3093,10 +3093,10 @@ def _link_transform(m13):
     lengths = [math.sqrt(sum(c * c for c in col)) for col in cols]
     if min(lengths) <= 1e-12:
         return None
-    unit = [[c / length for c in col] for col, length in zip(cols, lengths)]
+    unit = [[c / length for c in col] for col, length in zip(cols, lengths, strict=True)]
     for i in range(3):
         for j in range(i + 1, 3):
-            if abs(sum(a * b for a, b in zip(unit[i], unit[j]))) > 1e-6:
+            if abs(sum(a * b for a, b in zip(unit[i], unit[j], strict=True))) > 1e-6:
                 return None  # sheared: no rotation and per-axis scale gives this
     a, b, c = unit
     det = (a[0] * (b[1] * c[2] - b[2] * c[1])
@@ -3936,8 +3936,10 @@ def _import_skp_impl(
 
     # Parse before creating a new document or opening an undo transaction so a
     # damaged or missing file leaves no empty document behind.
-    print(f"openskp: parsing {os.path.basename(filepath)} "
-          "(can take a while for a large file - this is real work, not a hang)...")
+    App.Console.PrintMessage(
+        f"openskp: parsing {os.path.basename(filepath)} "
+        "(can take a while for a large file - this is real work, not a hang)...\n"
+    )
     t0 = time.time()
     with _capture_library_warnings() as library_warnings:
         skp = openskp_mod.SkpFile.open(filepath)
@@ -3988,7 +3990,7 @@ def _import_skp_impl(
             "models, set MergeOnImport (Tools > Edit parameters > BaseApp/Preferences/Mod/OpenSKP) "
             "or pass merge=True\n"
         )
-    print(f"openskp: parsed in {time.time() - t0:.1f}s, building geometry...")
+    App.Console.PrintMessage(f"openskp: parsed in {time.time() - t0:.1f}s, building geometry...\n")
 
     created_doc = False
     if create_doc_name is not None:
@@ -4123,15 +4125,15 @@ def _import_skp_impl(
         if opened_tx:
             try:
                 doc.abortTransaction()
-            except Exception:
-                pass
+            except Exception as abort_exc:
+                App.Console.PrintLog(f"openskp: could not abort failed import transaction: {abort_exc}\n")
             opened_tx = False
         if created_doc:
             try:
                 if doc_name in App.listDocuments():
                     App.closeDocument(doc_name)
-            except Exception:
-                pass
+            except Exception as close_exc:
+                App.Console.PrintLog(f"openskp: could not close failed import document {doc_name}: {close_exc}\n")
         else:
             # Fallback for documents with UndoMode == 0 (e.g. headless freecadcmd
             # or user-disabled undo), where abortTransaction() is a no-op.
@@ -4164,8 +4166,8 @@ def _import_skp_impl(
                                 Gui.Selection.addSelection(dname, oname, sub)
                         else:
                             Gui.Selection.addSelection(dname, oname)
-            except Exception:
-                pass
+            except Exception as exc:
+                App.Console.PrintLog(f"openskp: could not restore GUI selection after import: {exc}\n")
 
     base_file = os.path.basename(filepath)
     if stats["constrained_dimensions_skipped"]:
@@ -4247,10 +4249,10 @@ def _import_skp_impl(
     if stats.get("hidden_in_sketchup"):
         common += f"; {stats['hidden_in_sketchup']} objects hidden as in SketchUp"
     if merge:
-        print(
+        App.Console.PrintMessage(
             f"openskp: {built} unique definitions built in {time.time() - t0:.1f}s {common}, "
             f"{stats['placements']} instances placed; {stats['layers']} layers "
-            f"({stats['hidden_layers']} hidden)"
+            f"({stats['hidden_layers']} hidden)\n"
         )
     else:
         comp_summary = (
@@ -4258,11 +4260,11 @@ def _import_skp_impl(
             if assemblies
             else f"{stats['components']} components"
         )
-        print(
+        App.Console.PrintMessage(
             f"openskp: {comp_summary} built in {time.time() - t0:.1f}s {common}, "
             f"{stats['links']} links, {stats['sheared_copies']} sheared copies, "
             f"{stats['unplaced_components']} unplaced components; {stats['layers']} tags at the top level "
-            f"({stats['hidden_layers']} hidden)"
+            f"({stats['hidden_layers']} hidden)\n"
         )
     return doc
 
@@ -4366,7 +4368,7 @@ def _import_merged(doc, model, stats, progress, annotations=False, skp_parsed=No
                 hide = hidden_in_skp or layer_hidden.get(layer_name, False)
                 agrp = None
 
-                def ensure_agrp():
+                def ensure_agrp(layer_name=layer_name, hidden_in_skp=hidden_in_skp, hide=hide):
                     nonlocal agrp
                     if agrp is None:
                         grp_label = "Annotations" if layer_name == "Layer0" else f"Annotations ({layer_name})"
@@ -4410,5 +4412,5 @@ def insert(filename, docname):
         doc = App.getDocument(docname)
     except NameError:
         return _import_skp_impl(filename, doc=None, create_doc_name=docname)
-    App.ActiveDocument = doc
+    App.setActiveDocument(doc.Name)
     return import_skp(filename, doc)
