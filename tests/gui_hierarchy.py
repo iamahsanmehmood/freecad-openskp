@@ -479,6 +479,7 @@ def main():
         # skewed working planes (#56): assert 0 Draft/Report-view exceptions and that
         # every working plane is restored verbatim after import.
         import math
+        import openskp
         import WorkingPlane
         from PySide import QtWidgets
 
