@@ -24,11 +24,11 @@ Checked against the [Addon Academy Quality Requirements](https://freecad.github.
 
 ### Manifest (`package.xml`)
 - [x] **RelaxNG schema (`package-schema.rng.xml`)**: Valid XML 1.0 document under `xmlns="https://wiki.freecad.org/Package_Metadata"`, `format="1"`.
-- [x] **Filename-safe `<name>`**: Changed from `OpenSKP Import/Export` to `OpenSKP Import-Export` (`/` is disallowed by the Manifest `<name>` specification because `/\?%*:|"<>` are invalid in directory names).
+- [x] **Filename-safe `<name>` without spaces**: `<name>OpenSKP</name>` (no spaces or `/\?%*:|"<>`, matching the FreeCAD Addon Index convention and clean for `<depend type="addon">OpenSKP</depend>`).
 - [x] **Raw Markdown `<url type="readme">`**: Changed from `/blob/main/README.md` (HTML page) to `https://github.com/iamahsanmehmood/freecad-openskp/raw/main/README.md` per the Manifest `<url>` specification so Addon Manager renders Markdown directly.
 - [x] **Repository branch match**: `<url type="repository" branch="main">` matches the repository's default branch.
-- [x] **Scalable SVG `<icon>` <= 16 KiB**: Added `icon.svg` (the OpenSKP logo as vector paths, about 1.5 KiB) and referenced `<icon>icon.svg</icon>` (eliminating `Addon-Reports` `LOW` non-scalable `.png` icon warning; `icon.png` is retained alongside it).
-- [x] **Version gating**: `<freecadmin>1.1.0</freecadmin>` (required for `<other>` content items) and `<pythonmin>3.10</pythonmin>`.
+- [x] **Scalable SVG `<icon>` <= 16 KiB**: `icon.svg` (the OpenSKP logo as vector paths, about 1.5 KiB) referenced via `<icon>icon.svg</icon>` (unreferenced root `icon.png` removed).
+- [x] **Version gating**: `<freecadmin>1.1.0</freecadmin>` (required for `<other />` content items) and `<pythonmin>3.11</pythonmin>`.
 - [x] **Declared dependencies**:
   - `<depend type="internal">part</depend>`
   - `<depend type="internal" optional="true">assembly</depend>`
@@ -59,7 +59,7 @@ Checked against the [Addon Academy Quality Requirements](https://freecad.github.
 
 **Title:**
 ```text
-OpenSKP Import-Export
+OpenSKP
 ```
 
 **🔌 Repository:**

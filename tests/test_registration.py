@@ -44,6 +44,8 @@ def check_manifest_and_layout(addon_dir: str) -> None:
     name = find_one("name").text.strip()
     bad_chars = _DISALLOWED_NAME_CHARS.intersection(name)
     assert not bad_chars, f"<name>{name!r}</name> contains disallowed filename chars {sorted(bad_chars)}"
+    assert not any(c.isspace() for c in name), f"<name>{name!r}</name> must not contain spaces"
+    assert name == "OpenSKP", f"expected <name>OpenSKP</name>, got {name!r}"
 
     version = find_one("version").text.strip()
     assert re.match(r"^\d+\.\d+\.\d+", version), f"invalid semver <version>{version!r}</version>"
@@ -96,6 +98,9 @@ def check_manifest_and_layout(addon_dir: str) -> None:
         f"Addon Index static analyzer expects a scalable SVG icon, got {icon_rel!r}"
     )
     assert os.path.getsize(icon_path) <= 16 * 1024, f"icon {icon_rel!r} exceeds 16 KiB"
+    assert not os.path.exists(os.path.join(addon_dir, "icon.png")), (
+        "unreferenced root icon.png should not exist alongside icon.svg"
+    )
 
     assert find_one("freecadmin").text.strip() == "1.1.0"
     assert find_one("pythonmin").text.strip() == "3.11"
@@ -114,7 +119,14 @@ def check_manifest_and_layout(addon_dir: str) -> None:
 
     content = root.find(f"{{{_MANIFEST_NS}}}content")
     assert content is not None, "missing <content> element"
-    assert content.find(f"{{{_MANIFEST_NS}}}other") is not None, "expected <other> content item"
+    other = content.find(f"{{{_MANIFEST_NS}}}other")
+    assert other is not None, "expected <other /> content item for Addon Manager 'Other' category"
+    assert other.find(f"{{{_MANIFEST_NS}}}subdirectory") is None, (
+        "<other> must not declare legacy <subdirectory> for a namespaced package"
+    )
+    assert other.find(f"{{{_MANIFEST_NS}}}name") is None, (
+        "<other> must not repeat a redundant <name>"
+    )
     assert content.find(f"{{{_MANIFEST_NS}}}workbench") is None, "unexpected <workbench> content item"
 
     # Layout rules (FreeCAD/Addon-Reports check_layout.py + #14, H1/M3):
@@ -165,6 +177,11 @@ def main():
         f"the add-on is not installed in {mod}"
     )
     check_manifest_and_layout(addon_dir)
+
+    meta = FreeCAD.Metadata(os.path.join(addon_dir, "package.xml"))
+    assert meta.Name == "OpenSKP", f"FreeCAD.Metadata.Name={meta.Name!r}"
+    assert "other" in meta.Content and len(meta.Content["other"]) == 1, meta.Content
+    assert not str(meta.Content["other"][0].Subdirectory), meta.Content["other"][0].Subdirectory
 
     import importlib
 

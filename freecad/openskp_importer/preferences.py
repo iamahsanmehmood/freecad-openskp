@@ -7,7 +7,6 @@ parameters keep working. A value equal to its default is not stored (see
 ``freecad.openskp_importer.importer.set_bool_preference``).
 """
 import FreeCAD as App
-from PySide import QtWidgets
 
 # MergeOnImport: not stored = decide by the size of the model.
 MERGE_CHOICES = (
@@ -22,6 +21,8 @@ class OpenSKPPreferencesPage:
     ``saveSettings``."""
 
     def __init__(self, *_args):
+        from PySide import QtWidgets
+
         from . import importer
 
         self._importer = importer
@@ -60,6 +61,8 @@ class OpenSKPPreferencesPage:
 
     @staticmethod
     def _note(text):
+        from PySide import QtWidgets
+
         label = QtWidgets.QLabel(text)
         label.setWordWrap(True)
         label.setIndent(20)
@@ -76,9 +79,49 @@ class OpenSKPPreferencesPage:
 
     def saveSettings(self):
         merge_value = MERGE_CHOICES[self.merge.currentIndex()][0]
+        updates = [("MergeOnImport", merge_value)]
+        for name, check in self.checks.items():
+            updates.append((name, check.isChecked()))
+
+        previous = [(name, self._importer._stored_bool_preference(name)) for name, _value in updates]
+        touched = []
         try:
-            self._importer.set_bool_preference("MergeOnImport", merge_value)
-            for name, check in self.checks.items():
-                self._importer.set_bool_preference(name, check.isChecked())
+            for name, value in updates:
+                touched.append(name)
+                self._importer.set_bool_preference(name, value)
         except Exception as exc:
-            App.Console.PrintError(f"openskp: could not save the SketchUp import preferences: {exc}\n")
+            # Roll back every touched preference to its exact previous stored state
+            # (using ParamGet directly so explicitly stored defaults stay stored).
+            rollback_errors = []
+            try:
+                params = App.ParamGet(self._importer._PARAM_PATH)
+                prev_by_name = dict(previous)
+                for name in reversed(touched):
+                    old_val = prev_by_name[name]
+                    try:
+                        if old_val is None:
+                            params.RemBool(name)
+                        else:
+                            params.SetBool(name, bool(old_val))
+                    except Exception as rb_exc:
+                        rollback_errors.append(f"{name}: {rb_exc}")
+            except Exception as rb_exc:
+                rollback_errors.append(str(rb_exc))
+            detail = str(exc)
+            if rollback_errors:
+                detail += f" (rollback issues: {'; '.join(rollback_errors)})"
+            App.Console.PrintError(
+                f"openskp: could not save the SketchUp import preferences (previous settings restored): {detail}\n"
+            )
+            form = getattr(self, "form", None)
+            if App.GuiUp and form is not None and form.isVisible():
+                try:
+                    from PySide import QtWidgets
+
+                    QtWidgets.QMessageBox.warning(
+                        form,
+                        "SketchUp import preferences",
+                        f"Could not save the SketchUp import preferences; previous settings were restored.\n\n{detail}",
+                    )
+                except Exception as ui_exc:
+                    App.Console.PrintLog(f"openskp: could not show preferences error dialog: {ui_exc}\n")

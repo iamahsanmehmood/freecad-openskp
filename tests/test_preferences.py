@@ -19,8 +19,9 @@ _harness.enable_repo_package()
 
 def _main():
     import FreeCAD as App
-    from freecad.openskp_importer import importer
+    from freecad.openskp_importer import importer, preferences
 
+    assert importer._PARAM_PATH == "User parameter:BaseApp/Preferences/Mod/OpenSKP", importer._PARAM_PATH
     names = [name for name, _label, _default, _text in importer.IMPORT_PREFERENCES]
     assert names == ["MakeSolids", "ImportAssemblies", "FitCurvedSurfaces", "ImportAnnotations", "ImportTextures"], names
     defaults = {name: default for name, _label, default, _text in importer.IMPORT_PREFERENCES}
@@ -75,13 +76,97 @@ def _main():
         assert importer._resolve_import_layout(None, 5000) == (True, "automatic")
         importer.set_bool_preference("MergeOnImport", False)
         assert importer._resolve_import_layout(None, 5000) == (False, "preference")
+
+        # saveSettings() all-or-nothing rollback: if a write fails partway through,
+        # every preference returns to its exact pre-save stored state (including an
+        # explicitly stored default) and the error is reported to Report view.
+        class _FakeCombo:
+            def __init__(self, idx):
+                self._idx = idx
+
+            def currentIndex(self):
+                return self._idx
+
+        class _FakeCheck:
+            def __init__(self, checked):
+                self._checked = checked
+
+            def isChecked(self):
+                return self._checked
+
+        for name in all_names:
+            params.RemBool(name)
+        params.SetBool("MergeOnImport", False)
+        params.SetBool("MakeSolids", True)
+        params.SetBool("ImportAnnotations", True)  # explicitly stored default
+        before = {name: importer._stored_bool_preference(name) for name in all_names}
+        assert before == {
+            "MakeSolids": True,
+            "ImportAssemblies": None,
+            "FitCurvedSurfaces": None,
+            "ImportAnnotations": True,
+            "ImportTextures": None,
+            "MergeOnImport": False,
+        }, before
+
+        page = preferences.OpenSKPPreferencesPage.__new__(preferences.OpenSKPPreferencesPage)
+        page._importer = importer
+        page.form = None
+        page.merge = _FakeCombo(2)  # True (Always merge)
+        page.checks = {
+            "MakeSolids": _FakeCheck(False),
+            "ImportAssemblies": _FakeCheck(True),
+            "FitCurvedSurfaces": _FakeCheck(True),
+            "ImportAnnotations": _FakeCheck(False),
+            "ImportTextures": _FakeCheck(True),
+        }
+
+        orig_set = importer.set_bool_preference
+        orig_print_error = App.Console.PrintError
+        errors = []
+        calls = []
+
+        def _failing_set(name, value):
+            calls.append((name, value))
+            if name == "ImportAssemblies":
+                raise RuntimeError("simulated parameter write failure")
+            return orig_set(name, value)
+
+        importer.set_bool_preference = _failing_set
+        App.Console.PrintError = lambda msg: errors.append(str(msg))
+        try:
+            page.saveSettings()
+        finally:
+            importer.set_bool_preference = orig_set
+            App.Console.PrintError = orig_print_error
+
+        assert [c[0] for c in calls] == ["MergeOnImport", "MakeSolids", "ImportAssemblies"], calls
+        after_fail = {name: importer._stored_bool_preference(name) for name in all_names}
+        assert after_fail == before, f"rollback failed: expected {before!r}, got {after_fail!r}"
+        assert any("simulated parameter write failure" in e for e in errors), errors
+
+        # Normal saveSettings() writes every changed option and omits defaults.
+        page.saveSettings()
+        after_ok = {name: importer._stored_bool_preference(name) for name in all_names}
+        assert after_ok == {
+            "MakeSolids": None,
+            "ImportAssemblies": True,
+            "FitCurvedSurfaces": True,
+            "ImportAnnotations": False,
+            "ImportTextures": True,
+            "MergeOnImport": True,
+        }, after_ok
     finally:
         for name, value in saved.items():
             if value is None:
                 params.RemBool(name)
             else:
                 params.SetBool(name, value)
-    print("test_preferences: OK (defaults table, defaults not stored, MergeOnImport's three states)", flush=True)
+    print(
+        "test_preferences: OK (defaults table, defaults not stored, MergeOnImport's three states, "
+        "saveSettings all-or-nothing rollback)",
+        flush=True,
+    )
 
 
 _harness.run(_main)

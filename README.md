@@ -379,7 +379,7 @@ just a slower constant.
 
 ### FreeCAD Addon Manager (recommended)
 
-Install **OpenSKP Import-Export** from **Tools → Addon Manager** (once listed
+Install **OpenSKP** from **Tools → Addon Manager** (once listed
 on the official FreeCAD Addon Index). The Addon Manager reads `package.xml`
 and automatically installs the required Python dependencies
 (`openskp>=1.8.0`, `defusedxml`, and `numpy`) into FreeCAD's Python
@@ -394,7 +394,7 @@ into FreeCAD's Python environment:
 1. **Get the add-on files** (either option):
    - **Download (no git required)**: grab the zip from the
      [latest release](https://github.com/iamahsanmehmood/freecad-openskp/releases/latest),
-     extract it, and copy the resulting `OpenSKPImporter` folder into FreeCAD's
+     extract it, and copy the resulting `OpenSKP` folder into FreeCAD's
      `Mod/` directory.
    - **Git clone (to track updates)**:
      ```bash
