@@ -375,12 +375,111 @@ def main():
 
         # Import with a Spreadsheet tab in front (non-3D active view; FreeCAD 1.1.3 raises
         # AttributeError on getViewDirection after Draft adds its object) AND into a hidden
-        # document with no MDI view: geometry must import cleanly and zero orphan Draft
-        # objects may remain.
+        # document with no MDI view: _aligned_working_plane must be a no-op (touching neither
+        # App.draft_working_planes nor App.DraftWorkingPlane), geometry must import cleanly,
+        # and zero orphan Draft objects may remain.
+        import time
+        from PySide import QtWidgets
+        from draftutils import gui_utils
+
+        def _wait_for_active_3d_view(doc, timeout=10.0):
+            """Waits until ``doc`` has a 3D view that is the MainWindow's active 3D view
+            (the exact view ``gui_utils.get_3d_view()`` and ``WorkingPlane.get_working_plane()``
+            look up). Fails with a clear message if ``doc`` never gets one."""
+            mw_local = Gui.getMainWindow()
+            deadline = time.monotonic() + timeout
+            last_state = ""
+            while True:
+                gdoc = Gui.getDocument(doc.Name)
+                doc_view = gdoc.activeView() if gdoc is not None else None
+                if doc_view is not None and not hasattr(doc_view, "getSceneGraph"):
+                    views3d = gdoc.mdiViewsOfType("Gui::View3DInventor") if hasattr(gdoc, "mdiViewsOfType") else ()
+                    doc_view = views3d[0] if views3d else None
+                if doc_view is not None and mw_local is not None and hasattr(mw_local, "setActiveWindow"):
+                    cur_win = mw_local.getActiveWindow() if hasattr(mw_local, "getActiveWindow") else None
+                    if cur_win != doc_view:
+                        mw_local.setActiveWindow(doc_view)
+                Gui.setActiveDocument(doc.Name)
+                QtWidgets.QApplication.processEvents()
+                Gui.updateGui()
+                active_3d = gui_utils.get_3d_view()
+                if doc_view is not None and active_3d is not None and active_3d == doc_view:
+                    # Drain one more event-loop turn so any deferred Draft ToDo view-observer
+                    # callback runs before the caller sets up the working plane.
+                    QtWidgets.QApplication.processEvents()
+                    Gui.updateGui()
+                    if gui_utils.get_3d_view() == doc_view:
+                        return doc_view
+                last_state = (
+                    f"gdoc={gdoc is not None}, "
+                    f"doc_view={type(doc_view).__name__ if doc_view is not None else None}, "
+                    f"active_3d={type(active_3d).__name__ if active_3d is not None else None}, "
+                    f"equal={doc_view == active_3d if (doc_view is not None and active_3d is not None) else False}"
+                )
+                if time.monotonic() >= deadline:
+                    raise AssertionError(
+                        f"timed out after {timeout:.1f}s waiting for document {doc.Name!r} "
+                        f"to have an active 3D view ({last_state})"
+                    )
+                time.sleep(0.05)
+
+        def _plane_for_view(view):
+            planes = getattr(App, "draft_working_planes", None)
+            assert planes and view in planes[0], (
+                f"3D view {view!r} is not registered in App.draft_working_planes"
+            )
+            return planes[1][planes[0].index(view)]
+
+        def _snap_wp_state():
+            reg = getattr(App, "draft_working_planes", None)
+            reg_snap = (
+                None
+                if reg is None
+                else (
+                    len(reg[0]),
+                    [
+                        (tuple(p.u), tuple(p.v), tuple(p.axis), tuple(p.position), getattr(p, "auto", None))
+                        for p in reg[1]
+                    ],
+                )
+            )
+            old = getattr(App, "DraftWorkingPlane", None)
+            old_snap = (
+                None
+                if old is None
+                else (
+                    tuple(old.u),
+                    tuple(old.v),
+                    tuple(old.axis),
+                    tuple(old.position),
+                    getattr(old, "weak", None),
+                )
+            )
+            return reg_snap, old_snap
+
         sp_doc = App.newDocument("annotations_spreadsheet_front")
         sheet = sp_doc.addObject("Spreadsheet::Sheet", "Sheet")
         sheet.ViewObject.doubleClicked()
-        Gui.updateGui()
+        sp_deadline = time.monotonic() + 5.0
+        while gui_utils.get_3d_view() is not None and time.monotonic() < sp_deadline:
+            QtWidgets.QApplication.processEvents()
+            Gui.updateGui()
+            time.sleep(0.05)
+        assert gui_utils.get_3d_view() is None, (
+            f"expected Spreadsheet tab to hide active 3D view, got {gui_utils.get_3d_view()!r}"
+        )
+        sp_reg_before, sp_old_before = _snap_wp_state()
+        with importer._aligned_working_plane(
+            App.Vector(0.0, 0.0, 0.0),
+            App.Vector(0.0, 0.0, 609.6),
+            App.Vector(1.0, 0.0, 0.0),
+        ) as no_view_wp:
+            assert no_view_wp is None, f"expected None with Spreadsheet in front, got {no_view_wp!r}"
+        assert _snap_wp_state() == (sp_reg_before, sp_old_before), (
+            "Spreadsheet-in-front _aligned_working_plane modified working-plane state",
+            _snap_wp_state(),
+            (sp_reg_before, sp_old_before),
+        )
         importer.import_skp(annot_path, sp_doc, merge=False)
         sp_stats = importer.last_import_stats
         assert sp_stats["faces_built"] == 2, sp_stats
@@ -394,6 +493,9 @@ def main():
         if sp_stats["dimensions_built"] == 0:
             assert sp_stats["annotation_failures"] == 2, sp_stats
             assert not [o.Name for o in sp_doc.Objects if "Dimension" in o.Name], [o.Name for o in sp_doc.Objects]
+        assert _snap_wp_state()[0] == sp_reg_before, (
+            "Spreadsheet-in-front import modified existing 3D views' working planes"
+        )
 
         noview_doc = App.newDocument("annotations_no_3d_view", hidden=True)
         importer.import_skp(annot_path, noview_doc, merge=False)
@@ -405,9 +507,15 @@ def main():
         }
         orphans = [o.Name for o in noview_doc.Objects if not o.InList and o.Name not in top_roots]
         assert not orphans, f"orphan objects left behind in hidden document: {orphans}"
+        assert _snap_wp_state()[0] == sp_reg_before, (
+            "hidden-document import modified existing 3D views' working planes"
+        )
+        App.closeDocument(noview_doc.Name)
+        App.closeDocument(sp_doc.Name)
+        Gui.updateGui()
         lines.append(
             "annotations: 1 Draft leader text + 2 Draft linear dimensions (609.6 mm, 914.4 mm) shown in GUI; "
-            "other-doc selection preserved; Spreadsheet-in-front and hidden-doc imports clean (0 orphans)"
+            "other-doc selection preserved; Spreadsheet-in-front and hidden-doc imports clean (0 orphans, WP untouched)"
         )
 
         # Dimensions that run along Draft's working-plane axis (#56). Draft draws a new
@@ -432,6 +540,7 @@ def main():
         DraftVecUtils.getPlaneRotation = _recording_plane_rotation
         try:
             vdoc = App.newDocument("dimensions_along_plane_axis")
+            _wait_for_active_3d_view(vdoc)
             # (label, a, b, offset_vector), inches, world space
             cases = (
                 ("vertical, float noise in x", (0.0, 0.0, 0.0), (4e-16, 0.0, 24.0), None),
@@ -465,6 +574,8 @@ def main():
                 dobj.touch()
             vdoc.recompute()
             Gui.updateGui()
+            App.closeDocument(vdoc.Name)
+            Gui.updateGui()
         finally:
             DraftVecUtils.getPlaneRotation = orig_plane_rotation
         assert st["dimensions_built"] == len(cases), st
@@ -481,7 +592,6 @@ def main():
         import math
         import openskp
         import WorkingPlane
-        from PySide import QtWidgets
 
         def _rot_z_x_m3(deg_z, deg_x):
             cz, sz = math.cos(math.radians(deg_z)), math.sin(math.radians(deg_z))
@@ -561,11 +671,9 @@ def main():
                 for merge_flag in (False, True):
                     dname = f"dims_wp_{wp_label}_{'merged' if merge_flag else 'hier'}"
                     wdoc = App.newDocument(dname)
-                    Gui.setActiveDocument(wdoc.Name)
-                    Gui.updateGui()
+                    doc_view = _wait_for_active_3d_view(wdoc)
                     if wp_is_auto:
-                        av = Gui.getDocument(wdoc.Name).activeView()
-                        av.viewIsometric()
+                        doc_view.viewIsometric()
                         Gui.updateGui()
                         wp = WorkingPlane.get_working_plane(update=True)
                         if hasattr(wp, "auto"):
@@ -581,6 +689,9 @@ def main():
                         wp.position = App.Vector(11.0, 22.0, 33.0)
                         if hasattr(wp, "_update_old_plane"):
                             wp._update_old_plane()
+                    assert wp is _plane_for_view(doc_view), (
+                        wp_label, "working plane is not bound to the document's active 3D view"
+                    )
                     want_u = App.Vector(wp.u)
                     want_v = App.Vector(wp.v)
                     want_axis = App.Vector(wp.axis)
@@ -597,8 +708,17 @@ def main():
                     wdoc.recompute()
                     Gui.updateGui()
 
-                    # Verify working plane was restored verbatim after import.
-                    wp_after = WorkingPlane.get_working_plane(update=False)
+                    # Verify working plane on the exact same 3D view was restored verbatim after import.
+                    assert gui_utils.get_3d_view() == doc_view, (
+                        wp_label, "active 3D view changed during import"
+                    )
+                    wp_after = _plane_for_view(doc_view)
+                    assert wp_after is wp, (
+                        wp_label, "working plane instance changed for the same 3D view"
+                    )
+                    assert WorkingPlane.get_working_plane(update=False) is wp_after, (
+                        wp_label, "get_working_plane(update=False) returned a different plane for the same view"
+                    )
                     assert (wp_after.axis - want_axis).Length <= 1e-6, (wp_label, tuple(wp_after.axis), tuple(want_axis))
                     assert (wp_after.u - want_u).Length <= 1e-6, (wp_label, tuple(wp_after.u), tuple(want_u))
                     assert (wp_after.v - want_v).Length <= 1e-6, (wp_label, tuple(wp_after.v), tuple(want_v))

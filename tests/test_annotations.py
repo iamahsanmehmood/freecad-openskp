@@ -692,6 +692,93 @@ def check_text_labels_follow_their_leader():
     print("check_text_labels_follow_their_leader: OK (pushpin and view-based leaders match SketchUp)", flush=True)
 
 
+def check_aligned_working_plane_without_3d_view():
+    """Without an active 3D view (headless mode), _aligned_working_plane must
+    be a pure no-op — neither creating nor modifying App.draft_working_planes
+    or App.DraftWorkingPlane — while Draft linear dimensions still build cleanly."""
+    import WorkingPlane
+    from openskp.model import Dimension
+
+    def _snap_old_plane():
+        if not hasattr(App, "DraftWorkingPlane"):
+            return None
+        old = App.DraftWorkingPlane
+        return (
+            tuple(old.u),
+            tuple(old.v),
+            tuple(old.axis),
+            tuple(old.position),
+            getattr(old, "weak", None),
+        )
+
+    def _snap_wp_registry():
+        if not hasattr(App, "draft_working_planes"):
+            return None
+        reg = App.draft_working_planes
+        return (
+            len(reg[0]),
+            [
+                (tuple(p.u), tuple(p.v), tuple(p.axis), tuple(p.position), getattr(p, "auto", None))
+                for p in reg[1]
+            ],
+        )
+
+    reg_before = _snap_wp_registry()
+    old_before = _snap_old_plane()
+    with importer._aligned_working_plane(
+        App.Vector(0.0, 0.0, 0.0),
+        App.Vector(0.0, 0.0, 609.6),
+        App.Vector(1.0, 0.0, 0.0),
+    ) as wp:
+        assert wp is None, f"expected None without a 3D view, got {wp!r}"
+    assert _snap_wp_registry() == reg_before, (_snap_wp_registry(), reg_before)
+    assert _snap_old_plane() == old_before, (_snap_old_plane(), old_before)
+
+    # Even when App.DraftWorkingPlane already exists with a custom plane,
+    # _aligned_working_plane must not overwrite it when there is no 3D view.
+    had_old = hasattr(App, "DraftWorkingPlane")
+    prev_old = getattr(App, "DraftWorkingPlane", None)
+    sentinel = WorkingPlane.Plane()
+    sentinel.u = App.Vector(0.0, 1.0, 0.0)
+    sentinel.v = App.Vector(0.0, 0.0, 1.0)
+    sentinel.axis = App.Vector(1.0, 0.0, 0.0)
+    sentinel.position = App.Vector(11.0, 22.0, 33.0)
+    sentinel.weak = False
+    App.DraftWorkingPlane = sentinel
+    try:
+        sent_before = _snap_old_plane()
+        with importer._aligned_working_plane(
+            App.Vector(0.0, 0.0, 0.0),
+            App.Vector(0.0, 0.0, 609.6),
+            App.Vector(0.0, 1.0, 0.0),
+        ) as wp:
+            assert wp is None, f"expected None without a 3D view, got {wp!r}"
+        assert _snap_old_plane() == sent_before, (_snap_old_plane(), sent_before)
+    finally:
+        if had_old:
+            App.DraftWorkingPlane = prev_old
+        elif hasattr(App, "DraftWorkingPlane"):
+            delattr(App, "DraftWorkingPlane")
+
+    # Dimensions still build cleanly headlessly with exact endpoints and normal.
+    doc = App.newDocument()
+    try:
+        st = {"dimensions_built": 0, "texts_built": 0, "texts_skipped_no_position": 0}
+        tagged = importer._tag_dimension(
+            Dimension(text="", hidden=False, a=(0.0, 0.0, 0.0), b=(0.0, 0.0, 24.0), offset=0.0),
+            is_vff=False,
+            extra={"offset_vector": (6.0, 0.0, 0.0)},
+        )
+        dobj = importer._create_draft_dimension_obj(doc, tagged, None, st)
+        assert dobj is not None and st["dimensions_built"] == 1, st
+        _assert_vec_in(dobj.Start, (0.0, 0.0, 0.0), label="headless vertical Start")
+        _assert_vec_in(dobj.End, (0.0, 0.0, 24.0), label="headless vertical End")
+        _assert_normal_orthogonal(dobj, "headless vertical dim")
+    finally:
+        App.closeDocument(doc.Name)
+    print("check_aligned_working_plane_without_3d_view: OK (no-op without 3D view; dimension still built)", flush=True)
+
+
 def _main():
     path = os.path.join(FIXTURES_DIR, "annotations_2017.skp")
     path_2021 = os.path.join(FIXTURES_DIR, "annotations_2021.skp")
@@ -707,6 +794,7 @@ def _main():
     check_nested_sheared_annotations(path)
     check_preference_and_export(path)
     check_text_labels_follow_their_leader()
+    check_aligned_working_plane_without_3d_view()
 
 
 _harness.run(_main)

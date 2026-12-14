@@ -2837,62 +2837,78 @@ def _aligned_working_plane(p1_mm, p2_mm, plane_n):
     ``DraftVecUtils.getPlaneRotation -> w.normalize()`` to fail with
     ``Cannot normalize null vector`` under non-XY or view-aligned working
     planes).
+
+    When running headlessly or when no 3D view is active (for example, a
+    Spreadsheet tab is in front or the target document is hidden), Draft has no
+    view-bound working plane to align: yield ``None`` without calling
+    ``WorkingPlane.get_working_plane()`` so we neither create nor overwrite
+    ``App.draft_working_planes`` or ``App.DraftWorkingPlane``.
     """
+    if not App.GuiUp:
+        yield None
+        return
     wp = None
     saved = None
     saved_auto = None
     has_auto = False
+    mutated = False
     try:
+        from draftutils import gui_utils
         import WorkingPlane
 
-        wp = WorkingPlane.get_working_plane(update=False)
-        saved = (
-            App.Vector(wp.u),
-            App.Vector(wp.v),
-            App.Vector(wp.axis),
-            App.Vector(wp.position),
-        )
-        has_auto = hasattr(wp, "auto")
-        if has_auto:
-            saved_auto = wp.auto
-        n_dir = App.Vector(plane_n)
-        if n_dir.Length > 1e-12:
-            n_dir.normalize()
-            # Keep the horizontal reading direction close to the user's current
-            # working plane when possible, falling back to the segment direction.
-            proj_u = saved[0] - n_dir * saved[0].dot(n_dir)
-            if proj_u.Length > 1e-6:
-                u_dir = proj_u.normalize()
-            else:
-                seg = App.Vector(p2_mm - p1_mm)
-                seg = seg - n_dir * seg.dot(n_dir)
-                u_dir = seg.normalize() if seg.Length > 1e-9 else _fallback_perp_normal(n_dir)
-            v_dir = n_dir.cross(u_dir)
-            if v_dir.Length > 1e-9:
-                v_dir.normalize()
-                if has_auto:
-                    wp.auto = False
-                wp.position = App.Vector(p1_mm)
-                wp.axis = n_dir
-                wp.u = u_dir
-                wp.v = v_dir
-                if hasattr(wp, "_update_old_plane"):
-                    wp._update_old_plane()
+        get_view = getattr(gui_utils, "get_3d_view", None) or getattr(gui_utils, "get3DView", None)
+        view = get_view() if callable(get_view) else None
+        if view is not None:
+            wp = WorkingPlane.get_working_plane(update=False)
+            saved = (
+                App.Vector(wp.u),
+                App.Vector(wp.v),
+                App.Vector(wp.axis),
+                App.Vector(wp.position),
+            )
+            has_auto = hasattr(wp, "auto")
+            if has_auto:
+                saved_auto = wp.auto
+            n_dir = App.Vector(plane_n)
+            if n_dir.Length > 1e-12:
+                n_dir.normalize()
+                # Keep the horizontal reading direction close to the user's current
+                # working plane when possible, falling back to the segment direction.
+                proj_u = saved[0] - n_dir * saved[0].dot(n_dir)
+                if proj_u.Length > 1e-6:
+                    u_dir = proj_u.normalize()
+                else:
+                    seg = App.Vector(p2_mm - p1_mm)
+                    seg = seg - n_dir * seg.dot(n_dir)
+                    u_dir = seg.normalize() if seg.Length > 1e-9 else _fallback_perp_normal(n_dir)
+                v_dir = n_dir.cross(u_dir)
+                if v_dir.Length > 1e-9:
+                    v_dir.normalize()
+                    mutated = True
+                    if has_auto:
+                        wp.auto = False
+                    wp.position = App.Vector(p1_mm)
+                    wp.axis = n_dir
+                    wp.u = u_dir
+                    wp.v = v_dir
+                    if hasattr(wp, "_update_old_plane"):
+                        wp._update_old_plane()
     except Exception:
-        wp = None
-        saved = None
+        if not mutated:
+            wp = None
+            saved = None
     try:
         yield wp
     finally:
-        if wp is not None and saved is not None:
+        if mutated and wp is not None and saved is not None:
             try:
                 wp.u, wp.v, wp.axis, wp.position = saved
                 if has_auto:
                     wp.auto = saved_auto
                 if hasattr(wp, "_update_old_plane"):
                     wp._update_old_plane()
-            except Exception:
-                pass
+            except Exception as exc:
+                App.Console.PrintLog(f"openskp: could not restore Draft working plane: {exc}\n")
 
 
 def _create_draft_dimension_obj(doc, dim, world_m13, stats, force_hidden=False):
