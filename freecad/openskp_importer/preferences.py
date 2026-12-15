@@ -8,11 +8,14 @@ parameters keep working. A value equal to its default is not stored (see
 """
 import FreeCAD as App
 
+translate = App.Qt.translate
+QT_TRANSLATE_NOOP = App.Qt.QT_TRANSLATE_NOOP
+
 # MergeOnImport: not stored = decide by the size of the model.
 MERGE_CHOICES = (
-    (None, "Automatic: keep the components below 1,000 definitions, merge above"),
-    (False, "Always keep the components (a part per component, a link per copy)"),
-    (True, "Always merge (one shape per tag; lighter for a very large model)"),
+    (None, QT_TRANSLATE_NOOP("OpenSKP", "Automatic: keep the components below 1,000 definitions, merge above")),
+    (False, QT_TRANSLATE_NOOP("OpenSKP", "Always keep the components (a part per component, a link per copy)")),
+    (True, QT_TRANSLATE_NOOP("OpenSKP", "Always merge (one shape per tag; lighter for a very large model)")),
 )
 
 
@@ -27,34 +30,45 @@ class OpenSKPPreferencesPage:
 
         self._importer = importer
         self.form = QtWidgets.QWidget()
-        self.form.setWindowTitle("SketchUp")
+        self.form.setWindowTitle(translate("OpenSKP", "SketchUp"))
         outer = QtWidgets.QVBoxLayout(self.form)
 
-        box = QtWidgets.QGroupBox("Import")
+        box = QtWidgets.QGroupBox(translate("OpenSKP", "Import"))
         layout = QtWidgets.QVBoxLayout(box)
 
-        layout.addWidget(QtWidgets.QLabel("Components"))
+        layout.addWidget(QtWidgets.QLabel(translate("OpenSKP", "Components")))
         self.merge = QtWidgets.QComboBox()
         self.merge.setObjectName("MergeOnImport")
         for _value, text in MERGE_CHOICES:
-            self.merge.addItem(text)
+            self.merge.addItem(translate("OpenSKP", text))
         layout.addWidget(self.merge)
-        layout.addWidget(self._note("Default: automatic. Parameter MergeOnImport."))
+        layout.addWidget(self._note(translate("OpenSKP", "Default: automatic. Parameter MergeOnImport.")))
 
         self.checks = {}
         for name, label, default, text in importer.IMPORT_PREFERENCES:
-            check = QtWidgets.QCheckBox(label)
+            check = QtWidgets.QCheckBox(translate("OpenSKP", label))
             check.setObjectName(name)
             layout.addWidget(check)
-            layout.addWidget(self._note(f"{text} Default: {'on' if default else 'off'}. Parameter {name}."))
+            default_label = translate("OpenSKP", "on") if default else translate("OpenSKP", "off")
+            note_text = translate(
+                "OpenSKP", "{description} Default: {default}. Parameter {parameter}."
+            ).format(
+                description=translate("OpenSKP", text),
+                default=default_label,
+                parameter=name,
+            )
+            layout.addWidget(self._note(note_text))
             self.checks[name] = check
 
         outer.addWidget(box)
         outer.addWidget(
             self._note(
-                "Stored under Tools > Edit parameters > BaseApp/Preferences/Mod/OpenSKP, only "
-                "when different from the default. Arguments passed to "
-                "freecad.openskp_importer.importer.import_skp() from Python override these."
+                translate(
+                    "OpenSKP",
+                    "Stored under Tools > Edit parameters > BaseApp/Preferences/Mod/OpenSKP, only "
+                    "when different from the default. Arguments passed to "
+                    "freecad.openskp_importer.importer.import_skp() from Python override these.",
+                )
             )
         )
         outer.addStretch(1)
@@ -120,8 +134,11 @@ class OpenSKPPreferencesPage:
 
                     QtWidgets.QMessageBox.warning(
                         form,
-                        "SketchUp import preferences",
-                        f"Could not save the SketchUp import preferences; previous settings were restored.\n\n{detail}",
+                        translate("OpenSKP", "SketchUp import preferences"),
+                        translate(
+                            "OpenSKP",
+                            "Could not save the SketchUp import preferences; previous settings were restored.\n\n{detail}",
+                        ).format(detail=detail),
                     )
                 except Exception as ui_exc:
                     App.Console.PrintLog(f"openskp: could not show preferences error dialog: {ui_exc}\n")

@@ -142,6 +142,7 @@ def check_manifest_and_layout(addon_dir: str) -> None:
         ("freecad", "openskp_importer", "exporter.py"),
         ("freecad", "openskp_importer", "textures.py"),
         ("freecad", "openskp_importer", "view_providers.py"),
+        ("freecad", "openskp_importer", "resources", "translations", "OpenSKP.ts"),
         ("importSKP.py",),
     ):
         assert os.path.isfile(os.path.join(addon_dir, *rel)), f"missing {'/'.join(rel)}"

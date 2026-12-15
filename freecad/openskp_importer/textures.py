@@ -14,6 +14,8 @@ import sys
 import FreeCAD as App
 import Part
 
+translate = App.Qt.translate
+
 INCH_TO_MM = 25.4
 
 _DEFAULT_FACE_RGBA = (200 / 255, 200 / 255, 200 / 255, 1.0)  # matches openskp.Material's own default color
@@ -1310,7 +1312,7 @@ def _find_or_create_empty_texture_store(doc):
         if getattr(obj, "IsSketchUpTextureStore", False):
             return obj
     store = doc.addObject("App::FeaturePython", "OpenSKPTextures")
-    store.Label = "SketchUp textures"
+    store.Label = translate("OpenSKP", "SketchUp textures")
     store.addProperty(
         "App::PropertyBool",
         "IsSketchUpTextureStore",
@@ -2072,7 +2074,7 @@ def _sync_pasted_textures_for_document(doc, use_transaction=False):
     opened_tx = False
     if use_transaction and getattr(doc, "UndoMode", 0) and not _has_active_transaction(doc):
         try:
-            doc.openTransaction("Attach SketchUp textures")
+            doc.openTransaction(translate("OpenSKP", "Attach SketchUp textures"))
             opened_tx = True
         except Exception:
             opened_tx = False
