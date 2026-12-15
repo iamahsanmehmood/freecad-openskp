@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Add Qt translation support (FreeCAD/Addons#216 M4): register `freecad/openskp_importer/resources/translations` via `FreeCADGui.addLanguagePath` / `FreeCADGui.updateLocale` in `init_gui.py`, wrap preferences page strings, `IMPORT_PREFERENCES` labels/descriptions, progress bar text, undo step names, dialog messages, and document tree labels (`SketchUp textures`, `SketchUp components`, `Annotations`, `(hidden in SketchUp)`, etc.) in `App.Qt.translate` / `App.Qt.QT_TRANSLATE_NOOP` under the `"OpenSKP"` context (keeping Report-view logs English), ship the `OpenSKP.ts` source template, document how to contribute translations in `CONTRIBUTING.md`, and add headless and GUI tests verifying translated UI/tree labels and round-trip parity with English.
+
 ### Changed
 
 - Address the remaining FreeCAD Addon Index review items (FreeCAD/Addons#216): rename `<name>` in `package.xml` from `OpenSKP Import-Export` to `OpenSKP` (keeping the `BaseApp/Preferences/Mod/OpenSKP` parameter path unchanged), simplify `<content>` to bare `<other />` (dropping the redundant `<name>` and legacy `<subdirectory>./</subdirectory>` while preserving Addon Manager's "Other" category filter), make `OpenSKPPreferencesPage.saveSettings()` all-or-nothing with full rollback and visible error reporting, exclude `docs/` from the release zip in `release.yml` (and rename its top-level folder from `OpenSKPImporter/` to `OpenSKP/`), and remove the unreferenced root `icon.png`. **Manual-install upgrade note:** if you installed an earlier release by hand, delete the old `Mod/OpenSKPImporter` folder first; your settings are kept. Addon Manager installs are not affected.

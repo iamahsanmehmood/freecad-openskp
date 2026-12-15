@@ -142,6 +142,49 @@ def main():
         lines.append("the page shows when SketchUp is selected under Import-Export (picture saved)")
         for name in names + ["MergeOnImport"]:
             params.RemBool(name)
+
+        # Verify translations directory is shipped and loading a test .qm translates the
+        # real Qt preferences page widgets (window title, group box, combo choices, checkboxes, notes).
+        import tempfile
+        import defusedxml.ElementTree as ET
+        from freecad.openskp_importer import preferences
+
+        ts_path = os.path.join(os.path.dirname(importer.__file__), "resources", "translations", "OpenSKP.ts")
+        assert os.path.isfile(ts_path), f"missing installed OpenSKP.ts at {ts_path}"
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import _harness
+
+        ts_root = ET.parse(ts_path).getroot()
+        tr_entries = []
+        for ctx_el in ts_root.findall("context"):
+            ctx_name = (ctx_el.findtext("name") or "").strip()
+            for msg_el in ctx_el.findall("message"):
+                src = msg_el.findtext("source") or ""
+                tr_entries.append((ctx_name, src, f"[ZZ] {src}"))
+        with tempfile.TemporaryDirectory() as tr_tmp:
+            qm_path = os.path.join(tr_tmp, "OpenSKP_zz.qm")
+            _harness.compile_test_qm(tr_entries, qm_path)
+            App.Qt.removeTranslators()
+            assert App.Qt.installTranslator(qm_path), f"failed to install test .qm {qm_path}"
+            try:
+                tpage = preferences.OpenSKPPreferencesPage()
+                assert tpage.form.windowTitle() == "[ZZ] SketchUp", tpage.form.windowTitle()
+                gboxes = tpage.form.findChildren(QtWidgets.QGroupBox)
+                assert gboxes and gboxes[0].title() == "[ZZ] Import", [g.title() for g in gboxes]
+                combo_texts = [tpage.merge.itemText(i) for i in range(tpage.merge.count())]
+                assert len(combo_texts) == len(preferences.MERGE_CHOICES), combo_texts
+                assert all(t.startswith("[ZZ] ") for t in combo_texts), combo_texts
+                for opt_name, cb in tpage.checks.items():
+                    assert cb.text().startswith("[ZZ] "), (opt_name, cb.text())
+                lbl_texts = [lb.text() for lb in tpage.form.findChildren(QtWidgets.QLabel)]
+                assert lbl_texts and all(t.startswith("[ZZ] ") for t in lbl_texts), lbl_texts
+                lines.append(
+                    f"translated preferences page verified ({len(combo_texts)} choices, "
+                    f"{len(tpage.checks)} checkboxes, {len(lbl_texts)} labels)"
+                )
+            finally:
+                App.Qt.removeTranslators()
+
         _finish("PASS\n" + "\n".join(lines), 0)
     except BaseException:
         _finish("FAIL\n" + traceback.format_exc(), 1)

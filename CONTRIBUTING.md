@@ -78,6 +78,41 @@ silently never fire.
 own public test fixtures). If you add a new one, keep it small and make
 sure you have the right to distribute it.
 
+## Adding or updating translations
+
+User-facing UI strings (the SketchUp preferences page, progress bar, undo
+step names, dialog messages, and document tree labels) use Qt translations
+under the `"OpenSKP"` context via `App.Qt.translate` /
+`App.Qt.QT_TRANSLATE_NOOP`. Report-view log lines stay English.
+
+The English source template lives at
+`freecad/openskp_importer/resources/translations/OpenSKP.ts`, and
+`freecad/openskp_importer/init_gui.py` registers that directory with
+`FreeCADGui.addLanguagePath(...)` and `FreeCADGui.updateLocale()` at startup.
+
+Please contribute human translations only — do not submit machine-translated
+files.
+
+1. **Refresh the source template** (after adding or changing UI strings, using
+   Qt 6 `lupdate`):
+   ```bash
+   lupdate freecad/openskp_importer/*.py -ts freecad/openskp_importer/resources/translations/OpenSKP.ts
+   ```
+2. **Add a language**: copy `OpenSKP.ts` to `OpenSKP_<locale>.ts` using
+   FreeCAD's locale naming (for example `OpenSKP_de.ts`, `OpenSKP_fr.ts`, or
+   `OpenSKP_pt-BR.ts`) and translate the strings in Qt Linguist (keeping
+   `{placeholders}` such as `{name}`, `{tag}`, `{distance}`, `{default}`,
+   `{parameter}`, and `{detail}` intact).
+3. **Compile the binary `.qm` file** with Qt 6 `lrelease`:
+   ```bash
+   lrelease freecad/openskp_importer/resources/translations/OpenSKP_<locale>.ts
+   ```
+4. **Verify and submit**: run `freecadcmd tests/test_translations.py` (which
+   checks that `OpenSKP.ts` matches every `translate`/`QT_TRANSLATE_NOOP`
+   literal in the package and that translated imports round-trip identically to
+   English), and include both `OpenSKP_<locale>.ts` and `OpenSKP_<locale>.qm`
+   in your pull request.
+
 ## Making changes
 
 ### Branch naming

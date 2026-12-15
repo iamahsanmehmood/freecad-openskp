@@ -134,6 +134,9 @@ from .textures import (
 # handler this module itself becomes.
 _real_open = open
 
+translate = App.Qt.translate
+QT_TRANSLATE_NOOP = App.Qt.QT_TRANSLATE_NOOP
+
 IDENTITY_13 = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
 
 MIN_OPENSKP_VERSION = (1, 8, 0)
@@ -1966,8 +1969,6 @@ def _build_own_geometry(
 # with the tag's visible content.
 _HIDDEN_BUCKET = "\x00hidden"
 
-_HIDDEN_LABEL = "hidden in SketchUp"
-
 def _hidden_bucket(layer_name):
     """The bucket key for ``layer_name``'s content hidden in SketchUp."""
     return layer_name if layer_name.endswith(_HIDDEN_BUCKET) else layer_name + _HIDDEN_BUCKET
@@ -1981,7 +1982,9 @@ def _bucket_layer(key):
 def _bucket_label(key):
     """A bucket key as an object label: the tag name, marked when hidden."""
     layer_name, hidden = _bucket_layer(key)
-    return f"{layer_name} ({_HIDDEN_LABEL})" if hidden else layer_name
+    if hidden:
+        return translate("OpenSKP", "{name} (hidden in SketchUp)").format(name=layer_name)
+    return layer_name
 
 class _DefinitionFaces:
     """A definition seen with only some of its faces and edges; every other
@@ -2198,37 +2201,52 @@ last_import_stats: dict = {}
 IMPORT_PREFERENCES = (
     (
         "MakeSolids",
-        "Make solids",
+        QT_TRANSLATE_NOOP("OpenSKP", "Make solids"),
         False,
-        "Sews each component's faces and turns every closed shell into a solid. "
-        "Faces that close no volume stay faces.",
+        QT_TRANSLATE_NOOP(
+            "OpenSKP",
+            "Sews each component's faces and turns every closed shell into a solid. "
+            "Faces that close no volume stay faces.",
+        ),
     ),
     (
         "ImportAssemblies",
-        "Assemblies for components that hold other components",
+        QT_TRANSLATE_NOOP("OpenSKP", "Assemblies for components that hold other components"),
         False,
-        "A component or group with others inside becomes an Assembly; the parts inside "
-        "stay App::Part. Keeps the components unless the layout is set to merged.",
+        QT_TRANSLATE_NOOP(
+            "OpenSKP",
+            "A component or group with others inside becomes an Assembly; the parts inside "
+            "stay App::Part. Keeps the components unless the layout is set to merged.",
+        ),
     ),
     (
         "FitCurvedSurfaces",
-        "Curved surfaces",
+        QT_TRANSLATE_NOOP("OpenSKP", "Curved surfaces"),
         False,
-        "Replaces faceted cylinders, cones and spheres with true curved faces, and "
-        "circles and arcs with true circle edges. Faces that fit none stay faceted.",
+        QT_TRANSLATE_NOOP(
+            "OpenSKP",
+            "Replaces faceted cylinders, cones and spheres with true curved faces, and "
+            "circles and arcs with true circle edges. Faces that fit none stay faceted.",
+        ),
     ),
     (
         "ImportAnnotations",
-        "Texts and dimensions",
+        QT_TRANSLATE_NOOP("OpenSKP", "Texts and dimensions"),
         True,
-        "Imports SketchUp's texts and linear dimensions as Draft texts and dimensions.",
+        QT_TRANSLATE_NOOP(
+            "OpenSKP",
+            "Imports SketchUp's texts and linear dimensions as Draft texts and dimensions.",
+        ),
     ),
     (
         "ImportTextures",
-        "Textured materials",
+        QT_TRANSLATE_NOOP("OpenSKP", "Textured materials"),
         False,
-        "Shows the images of SketchUp's textured materials on the imported faces. "
-        "Off: every face gets a plain colour.",
+        QT_TRANSLATE_NOOP(
+            "OpenSKP",
+            "Shows the images of SketchUp's textured materials on the imported faces. "
+            "Off: every face gets a plain colour.",
+        ),
     ),
 )
 
@@ -2694,9 +2712,9 @@ def _dimension_geometry_mm(dim, world_m13):
 
     return p1_mm, p2_mm, dimline_mm, plane_n
 
-def _make_annotations_group(doc, label="Annotations", layer_name=""):
+def _make_annotations_group(doc, label=None, layer_name=""):
     grp = doc.addObject("App::DocumentObjectGroup", "Annotations")
-    grp.Label = label
+    grp.Label = translate("OpenSKP", "Annotations") if label is None else label
     grp.addProperty(
         "App::PropertyBool",
         "SketchUpAnnotations",
@@ -2742,9 +2760,12 @@ def _draft_dimension_label(raw_text, dist_mm):
     formatted = f"{dist_mm:.1f} mm"
     stripped = (raw_text or "").strip()
     if not stripped:
-        return f"Dimension ({formatted})"
+        return translate("OpenSKP", "Dimension ({distance})").format(distance=formatted)
     if "<>" in raw_text:
-        return raw_text.replace("<>", formatted).strip() or f"Dimension ({formatted})"
+        return (
+            raw_text.replace("<>", formatted).strip()
+            or translate("OpenSKP", "Dimension ({distance})").format(distance=formatted)
+        )
     return stripped
 
 def _cleanup_new_orphans(doc, before_names):
@@ -2795,7 +2816,7 @@ def _create_draft_text_obj(doc, txt, world_m13, stats, force_hidden=False, view_
         if obj is None:
             _cleanup_new_orphans(doc, before_names)
             return None
-        obj.Label = lines[0][:60] or "Text"
+        obj.Label = lines[0][:60] or translate("OpenSKP", "Text")
         obj.addProperty("App::PropertyString", "SketchUpAnnotationKind", "SketchUp", "SketchUp text kind")
         obj.SketchUpAnnotationKind = kind
         obj.addProperty("App::PropertyVector", "SketchUpAnchorPoint", "SketchUp", "SketchUp leader anchor (mm)")
@@ -3214,7 +3235,9 @@ class _HierarchyImport:
 
     def _material_name(self, material_id):
         material = self.model.materials_by_id.get(material_id)
-        return material.name if material is not None and material.name else f"material {material_id}"
+        if material is not None and material.name:
+            return material.name
+        return f"material {material_id}"
 
     def _passes_paint_down(self, definition, visiting=frozenset()):
         """Whether anything in this definition's subtree shows its placing
@@ -3344,7 +3367,7 @@ class _HierarchyImport:
             part = self._add("Assembly::AssemblyObject", "Assembly", label)
             part.Type = "Assembly"
             joints = part.newObject("Assembly::JointGroup", "Joints")
-            joints.Label = "Joints"
+            joints.Label = translate("OpenSKP", "Joints")
             self.stats["assemblies"] += 1
         else:
             part = self._add("App::Part", "Component", label)
@@ -3355,11 +3378,17 @@ class _HierarchyImport:
         self.stats["components"] += 1
 
         visible_def, hidden_def = _visible_and_hidden_faces(definition, self.stats)
-        geometry = self._geometry(visible_def, material_key, f"{label} geometry")
+        geometry = self._geometry(
+            visible_def, material_key, translate("OpenSKP", "{name} geometry").format(name=label)
+        )
         if geometry is not None:
             part.addObject(geometry)
         if hidden_def is not None:
-            hidden_geometry = self._geometry(hidden_def, material_key, f"{label} geometry ({_HIDDEN_LABEL})")
+            hidden_geometry = self._geometry(
+                hidden_def,
+                material_key,
+                translate("OpenSKP", "{name} geometry (hidden in SketchUp)").format(name=label),
+            )
             if hidden_geometry is not None:
                 part.addObject(hidden_geometry)
                 # A link to an App::Part draws each child as that child's own
@@ -3370,7 +3399,7 @@ class _HierarchyImport:
         def ensure_part_annot_group():
             nonlocal annot_group
             if annot_group is None:
-                annot_group = _make_annotations_group(self.doc, "Annotations")
+                annot_group = _make_annotations_group(self.doc, translate("OpenSKP", "Annotations"))
                 part.addObject(annot_group)
             return annot_group
 
@@ -3571,11 +3600,12 @@ class _HierarchyImport:
                     self._hide_as_in_sketchup(gobj)
                 return gobj
 
+            mirrored_label = translate("OpenSKP", "{name} (mirrored copy)").format(name=label)
             if len(buckets) == 1 and next(iter(buckets)) == "Layer0":
-                obj = _make_mirrored_tag_obj("Layer0", f"{label} (mirrored copy)")
+                obj = _make_mirrored_tag_obj("Layer0", mirrored_label)
                 _set_instance_name_property(obj, inst.name)
             else:
-                obj = self._add("App::Part", "PlacedCopy", f"{label} (mirrored copy)")
+                obj = self._add("App::Part", "PlacedCopy", mirrored_label)
                 _set_instance_name_property(obj, inst.name)
                 for bucket_key in buckets:
                     gobj = _make_mirrored_tag_obj(bucket_key, f"{label} ({_bucket_label(bucket_key)})")
@@ -3624,7 +3654,7 @@ class _HierarchyImport:
                 self._apply_colors(copy, colors)
             return copy
 
-        copy_label = f"{label} ({reason} copy)"
+        copy_label = translate("OpenSKP", "{name} (sheared copy)").format(name=label)
         hidden_keys = [k for k in buckets if _bucket_layer(k)[1]]
         if not hidden_keys:
             obj = _sheared_copy(list(buckets), copy_label)
@@ -3632,8 +3662,13 @@ class _HierarchyImport:
             visible_keys = [k for k in buckets if not _bucket_layer(k)[1]]
             obj = self._add("App::Part", "PlacedCopy", copy_label)
             if visible_keys:
-                obj.addObject(_sheared_copy(visible_keys, f"{copy_label} geometry"))
-            hidden_copy = _sheared_copy(hidden_keys, f"{copy_label} geometry ({_HIDDEN_LABEL})")
+                obj.addObject(
+                    _sheared_copy(visible_keys, translate("OpenSKP", "{name} geometry").format(name=copy_label))
+                )
+            hidden_copy = _sheared_copy(
+                hidden_keys,
+                translate("OpenSKP", "{name} geometry (hidden in SketchUp)").format(name=copy_label),
+            )
             obj.addObject(hidden_copy)
             self._hide_as_in_sketchup(hidden_copy)
         self.stats["sheared_copies"] += 1
@@ -3644,7 +3679,11 @@ class _HierarchyImport:
         return obj
 
     def run(self):
-        self.components = self._add("App::DocumentObjectGroup", "SketchUpComponents", "SketchUp components")
+        self.components = self._add(
+            "App::DocumentObjectGroup",
+            "SketchUpComponents",
+            translate("OpenSKP", "SketchUp components"),
+        )
         self.components.addProperty(
             "App::PropertyBool", "SketchUpDefinitions", "SketchUp",
             "Holds the component definitions; export reaches them only through their links")
@@ -3669,7 +3708,7 @@ class _HierarchyImport:
         def tag_annotations_group(layer_name):
             if layer_name not in annot_groups:
                 parent_tag = layer_group(layer_name)
-                agrp = _make_annotations_group(self.doc, "Annotations", layer_name=layer_name)
+                agrp = _make_annotations_group(self.doc, translate("OpenSKP", "Annotations"), layer_name=layer_name)
                 parent_tag.addObject(agrp)
                 if self.layer_hidden.get(layer_name, False):
                     self._hide(agrp)
@@ -3678,11 +3717,17 @@ class _HierarchyImport:
 
         root = self.model.root
         visible_root, hidden_root = _visible_and_hidden_faces(root, self.stats)
-        geometry = self._geometry(visible_root, None, f"{self.title} geometry")
+        geometry = self._geometry(
+            visible_root, None, translate("OpenSKP", "{name} geometry").format(name=self.title)
+        )
         if geometry is not None:
             layer_group("Layer0").addObject(geometry)
         if hidden_root is not None:
-            hidden_geometry = self._geometry(hidden_root, None, f"{self.title} geometry ({_HIDDEN_LABEL})")
+            hidden_geometry = self._geometry(
+                hidden_root,
+                None,
+                translate("OpenSKP", "{name} geometry (hidden in SketchUp)").format(name=self.title),
+            )
             if hidden_geometry is not None:
                 layer_group("Layer0").addObject(hidden_geometry)
                 self._hide_as_in_sketchup(hidden_geometry)
@@ -4049,7 +4094,7 @@ def _import_skp_impl(
     progress = None
     if App.GuiUp:
         progress = App.Base.ProgressIndicator()
-        progress.start("Building SketchUp geometry...", max(1, len(model.definitions) + 1))
+        progress.start(translate("OpenSKP", "Building SketchUp geometry..."), max(1, len(model.definitions) + 1))
 
     saved_gui_selection = None
     if App.GuiUp and use_annotations:
@@ -4069,7 +4114,7 @@ def _import_skp_impl(
 
     opened_tx = False
     if not _has_active_transaction(doc):
-        doc.openTransaction("Import SketchUp")
+        doc.openTransaction(translate("OpenSKP", "Import SketchUp"))
         opened_tx = True
 
     try:
@@ -4088,7 +4133,7 @@ def _import_skp_impl(
         else:
             stats.update({"components": 0, "links": 0, "sheared_copies": 0,
                           "unplaced_components": 0, "object_face_colors": {}})
-            title = os.path.splitext(os.path.basename(filepath))[0] or "SketchUp model"
+            title = os.path.splitext(os.path.basename(filepath))[0] or translate("OpenSKP", "SketchUp model")
             _HierarchyImport(
                 doc,
                 model,
@@ -4371,9 +4416,18 @@ def _import_merged(doc, model, stats, progress, annotations=False, skp_parsed=No
                 def ensure_agrp(layer_name=layer_name, hidden_in_skp=hidden_in_skp, hide=hide):
                     nonlocal agrp
                     if agrp is None:
-                        grp_label = "Annotations" if layer_name == "Layer0" else f"Annotations ({layer_name})"
-                        if hidden_in_skp:
-                            grp_label += f" ({_HIDDEN_LABEL})"
+                        if layer_name == "Layer0":
+                            if hidden_in_skp:
+                                grp_label = translate("OpenSKP", "Annotations (hidden in SketchUp)")
+                            else:
+                                grp_label = translate("OpenSKP", "Annotations")
+                        else:
+                            if hidden_in_skp:
+                                grp_label = translate(
+                                    "OpenSKP", "Annotations ({tag}) (hidden in SketchUp)"
+                                ).format(tag=layer_name)
+                            else:
+                                grp_label = translate("OpenSKP", "Annotations ({tag})").format(tag=layer_name)
                         agrp = _make_annotations_group(doc, grp_label, layer_name=layer_name)
                         if hide:
                             _hide_annotation_obj(agrp)

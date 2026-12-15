@@ -131,6 +131,9 @@ jobs:
       - name: Run import preferences tests
         run: ${{ steps.locate.outputs.freecadcmd }} tests/test_preferences.py
 
+      - name: Run translation catalog and translated round-trip tests
+        run: ${{ steps.locate.outputs.freecadcmd }} tests/test_translations.py
+
       - name: Run textured materials headless benchmark
         run: ${{ steps.locate.outputs.freecadcmd }} tests/bench_textures.py
 
