@@ -402,6 +402,10 @@ into FreeCAD's Python environment:
      ```
      Copy (or symlink) the cloned folder into FreeCAD's `Mod/` directory.
 
+   If you installed an earlier release by hand, delete the old
+   `Mod/OpenSKPImporter` folder first; your settings are kept. Addon Manager
+   installs are not affected.
+
    `Help → About → "Report an issue"` shows your `Mod/` path if unsure.
 
 2. **Install Python dependencies into FreeCAD's Python**:
