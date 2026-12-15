@@ -172,7 +172,7 @@ def _format_missing_dependencies_message(missing_pkgs):
 
     if ordered == ["defusedxml"]:
         return (
-            "OpenSKP Import-Export requires the 'defusedxml' Python package, which is "
+            "OpenSKP requires the 'defusedxml' Python package, which is "
             "not installed in FreeCAD's Python environment. Install this add-on via "
             "FreeCAD's Addon Manager so dependencies are installed automatically, or "
             "install it manually with: pip install defusedxml "
@@ -180,7 +180,7 @@ def _format_missing_dependencies_message(missing_pkgs):
         )
     if ordered == ["openskp"]:
         return (
-            f"OpenSKP Import-Export requires the 'openskp' Python package "
+            f"OpenSKP requires the 'openskp' Python package "
             f"(version >= {MIN_OPENSKP_VERSION_STR}), which is not installed in "
             "FreeCAD's Python environment. Install this add-on via FreeCAD's Addon "
             "Manager so dependencies are installed automatically, or install it manually "
@@ -188,7 +188,7 @@ def _format_missing_dependencies_message(missing_pkgs):
         )
     if ordered == ["numpy"]:
         return (
-            "OpenSKP Import-Export requires the 'numpy' Python package, which is "
+            "OpenSKP requires the 'numpy' Python package, which is "
             "not installed in FreeCAD's Python environment. Install this add-on via "
             "FreeCAD's Addon Manager so dependencies are installed automatically, or "
             "install it manually with: pip install numpy "
@@ -207,7 +207,7 @@ def _format_missing_dependencies_message(missing_pkgs):
     if "defusedxml" in ordered:
         apt_hint = " (on Debian/Ubuntu system FreeCAD packages: sudo apt install python3-defusedxml)"
     return (
-        f"OpenSKP Import-Export is missing required Python package(s) ({', '.join(labels)}) "
+        f"OpenSKP is missing required Python package(s) ({', '.join(labels)}) "
         "in FreeCAD's Python environment. Install this add-on via FreeCAD's Addon Manager "
         "so dependencies are installed automatically, or install them manually into "
         f"FreeCAD's Python with: pip install {' '.join(pip_pkgs)}{apt_hint}."
@@ -220,7 +220,7 @@ def _format_old_openskp_message(found_version):
     else:
         found_desc = "the installed openskp version could not be determined"
     return (
-        f"OpenSKP Import-Export requires openskp>={MIN_OPENSKP_VERSION_STR}, "
+        f"OpenSKP requires openskp>={MIN_OPENSKP_VERSION_STR}, "
         f"but {found_desc}. Upgrade it via FreeCAD's Addon Manager or run: "
         f'pip install --upgrade "openskp>={MIN_OPENSKP_VERSION_STR}".'
     )
@@ -239,7 +239,7 @@ def _load_openskp():
                 missing.append((exc.name or dep_name).split(".")[0])
             except ImportError as exc:
                 return None, (
-                    f"OpenSKP Import-Export failed to import required package '{dep_name}' "
+                    f"OpenSKP failed to import required package '{dep_name}' "
                     f"({exc}). Reinstall it via FreeCAD's Addon Manager or pip."
                 )
 
@@ -262,7 +262,7 @@ def _load_openskp():
             return None, _format_missing_dependencies_message([pkg])
         except ImportError as exc:
             return None, (
-                f"OpenSKP Import-Export failed to import 'openskp' ({exc}). "
+                f"OpenSKP failed to import 'openskp' ({exc}). "
                 "Reinstall it via FreeCAD's Addon Manager or run: "
                 f'pip install "openskp>={MIN_OPENSKP_VERSION_STR}".'
             )

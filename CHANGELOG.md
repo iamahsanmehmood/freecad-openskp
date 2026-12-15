@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Address the remaining FreeCAD Addon Index review items (FreeCAD/Addons#216): rename `<name>` in `package.xml` from `OpenSKP Import-Export` to `OpenSKP` (keeping the `BaseApp/Preferences/Mod/OpenSKP` parameter path unchanged), simplify `<content>` to bare `<other />` (dropping the redundant `<name>` and legacy `<subdirectory>./</subdirectory>` while preserving Addon Manager's "Other" category filter), make `OpenSKPPreferencesPage.saveSettings()` all-or-nothing with full rollback and visible error reporting, exclude `docs/` from the release zip in `release.yml` (and rename its top-level folder from `OpenSKPImporter/` to `OpenSKP/`), and remove the unreferenced root `icon.png`. **Manual-install upgrade note:** if you installed an earlier release by hand, delete the old `Mod/OpenSKPImporter` folder first; your settings are kept. Addon Manager installs are not affected.
+
 ## [0.7.0] - 2026-12-14
 
 - chore: address FreeCAD Addon Index LOW review items — bump `<pythonmin>` to `3.11` in `package.xml`, add `pyproject.toml` ruff config (`F`, `E722`, `B`, `S`) plus CI lint and `package.xml`-vs-`CHANGELOG.md` version/date checks, switch `insert()` to `App.setActiveDocument(doc.Name)`, drop the PySide Qt5 fallback in `preferences.py`, route all `print()` progress/summary output through `App.Console`, log instead of silently swallowing exceptions in `try`/`except` blocks, add `strict=True` to matched-length `zip()` calls, and document the save-time `"Flat Lines"` display-mode switch (#68)

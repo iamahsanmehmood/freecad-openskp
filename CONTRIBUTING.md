@@ -19,7 +19,7 @@ git clone https://github.com/iamahsanmehmood/freecad-openskp.git
 ```
 
 Copy (or symlink) the cloned folder into FreeCAD's `Mod/` directory as
-`OpenSKPImporter` so FreeCAD picks it up (`Help → About → "Report an
+`OpenSKP` so FreeCAD picks it up (`Help → About → "Report an
 issue"` shows your `Mod/` path). Restart FreeCAD.
 
 Install the runtime dependency (`openskp>=1.8.0`, which also brings in

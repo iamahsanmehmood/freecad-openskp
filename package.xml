@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" standalone="no" ?>
 <package format="1" xmlns="https://wiki.freecad.org/Package_Metadata">
-    <name>OpenSKP Import-Export</name>
+    <name>OpenSKP</name>
     <description>Native SketchUp (.skp) import and export for FreeCAD, built on OpenSKP - no Trimble SDK, no SketchUp installation required.</description>
     <version>0.7.0</version>
     <date>2026-12-14</date>
@@ -35,14 +35,11 @@
 
     <content>
         <!-- "other" (FreeCAD 1.1+), not "workbench" - this addon has no
-        GUI/toolbar, it only registers the .skp import/export file types
-        via freecad/openskp_importer/init.py. "workbench" requires a
-        <classname> matching a real InitGui class, which doesn't apply here.
-        FreeCAD runs a top-level Init.py only for "workbench" entries, which
-        is why registration lives in that namespaced package (#14). -->
-        <other>
-            <name>OpenSKPImporter</name>
-            <subdirectory>./</subdirectory>
-        </other>
+        GUI/toolbar, it only registers the .skp import/export file types via
+        freecad/openskp_importer/init.py (loaded through PEP 420 pkgutil
+        discovery, so no legacy <subdirectory> or duplicate <name> is needed).
+        The <other /> marker is kept so FreeCAD's Addon Manager classifies the
+        add-on under its "Other" category filter (Addon.contains_other()). -->
+        <other />
     </content>
 </package>
