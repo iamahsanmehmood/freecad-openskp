@@ -162,7 +162,14 @@ def _import_save_reopen_export(skp_path, tmpdir, tag, merge, textures, annotatio
 
 def _main():
     import FreeCAD as App
+    from PySide import QtCore
     from freecad.openskp_importer import exporter, importer, preferences
+
+    # Headless freecadcmd does not create a QCoreApplication on its own, which
+    # App.Qt.installTranslator() requires in order to register a QTranslator.
+    _qapp = QtCore.QCoreApplication.instance()
+    if _qapp is None:
+        _qapp = QtCore.QCoreApplication([])
 
     sources = check_ts_catalog_matches_source()
     with tempfile.TemporaryDirectory() as tmpdir:
