@@ -6,7 +6,7 @@ Checks external PyPI ``openskp`` dependency handling (no ``vendor/`` copy):
 - ``openskp`` is imported from the Python environment (not inside this repo)
 - ``openskp`` still imports and parses all fixtures without ``mapbox_earcut`` (#3)
 - missing ``openskp``, missing ``defusedxml`` (#62), or outdated ``openskp``
-  (< 1.8.0) prints one clear message in FreeCAD's Report View with no traceback
+  (< 1.10.0) prints one clear message in FreeCAD's Report View with no traceback
   and creates no stray document in ``open()`` / ``insert()`` / ``export()``
 - public ``openskp.transforms`` wrappers match ``openskp._core`` matrix/point
   helpers across rotations, non-uniform scale, shear, mirroring, and scale term
@@ -121,7 +121,7 @@ def check_missing_dependency_and_version_errors():
         importlib.reload(importer)
         assert importer.openskp is None
         assert len(captured) == 1, f"expected 1 import error, got {captured!r}"
-        assert "openskp" in captured[0] and "1.8.0" in captured[0], captured[0]
+        assert "openskp" in captured[0] and "1.10.0" in captured[0], captured[0]
         assert "Addon Manager" in captured[0] and "pip install" in captured[0], captured[0]
 
         # First open() right after import must not duplicate the error or create a doc.
@@ -152,7 +152,7 @@ def check_missing_dependency_and_version_errors():
             importer.import_skp(fixture, doc=None)
         except ImportError as exc:
             raised = str(exc)
-        assert raised is not None and "openskp" in raised and "1.8.0" in raised, raised
+        assert raised is not None and "openskp" in raised and "1.10.0" in raised, raised
         assert set(App.listDocuments().keys()) == docs_before
     finally:
         App.Console.PrintError = orig_err
@@ -191,7 +191,7 @@ def check_missing_dependency_and_version_errors():
         sys.modules["openskp"] = None
         mod, err = importer._load_openskp()
         assert mod is None and err is not None
-        assert "openskp>=1.8.0" in err and "defusedxml" in err and "python3-defusedxml" in err, err
+        assert "openskp>=1.10.0" in err and "defusedxml" in err and "python3-defusedxml" in err, err
     finally:
         App.Console.PrintError = orig_err
         for k in list(sys.modules):
@@ -205,7 +205,7 @@ def check_missing_dependency_and_version_errors():
         sys.modules.update(saved_deps)
         importlib.reload(importer)
 
-    # 3. Outdated openskp (1.7.0 < 1.8.0): prints ONE clear upgrade error.
+    # 3. Outdated openskp (1.7.0 < 1.10.0): prints ONE clear upgrade error.
     saved_openskp = {
         k: v for k, v in sys.modules.items() if k == "openskp" or k.startswith("openskp.")
     }
@@ -220,7 +220,7 @@ def check_missing_dependency_and_version_errors():
         importlib.reload(importer)
         assert importer.openskp is None
         assert len(captured) == 1, f"expected 1 version error, got {captured!r}"
-        assert "1.7.0" in captured[0] and "1.8.0" in captured[0], captured[0]
+        assert "1.7.0" in captured[0] and "1.10.0" in captured[0], captured[0]
         assert "pip install --upgrade" in captured[0], captured[0]
 
         raised = None
@@ -228,7 +228,7 @@ def check_missing_dependency_and_version_errors():
             importer.import_skp(fixture, doc=None)
         except ImportError as exc:
             raised = str(exc)
-        assert raised is not None and "1.7.0" in raised and "1.8.0" in raised, raised
+        assert raised is not None and "1.7.0" in raised and "1.10.0" in raised, raised
 
         # Unknown/unparseable version sentinel ("0.0.0+unknown") without dist metadata.
         fake_old.__version__ = "0.0.0+unknown"
@@ -241,7 +241,7 @@ def check_missing_dependency_and_version_errors():
         try:
             mod, err = importer._load_openskp()
             assert mod is None and err is not None
-            assert "1.8.0" in err and "could not be determined" in err, err
+            assert "1.10.0" in err and "could not be determined" in err, err
         finally:
             importlib.metadata.version = orig_meta_version
     finally:

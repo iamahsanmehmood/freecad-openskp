@@ -111,8 +111,8 @@ def check_manifest_and_layout(addon_dir: str) -> None:
     }
     assert ("internal", "part") in dep_elements, f"missing internal part dependency: {dep_elements}"
     assert ("python", "openskp") in dep_elements, f"missing openskp dependency: {dep_elements}"
-    assert dep_elements[("python", "openskp")].attrib.get("version_gte") == "1.8.0", (
-        f"expected openskp version_gte='1.8.0', got {dep_elements[('python', 'openskp')].attrib!r}"
+    assert dep_elements[("python", "openskp")].attrib.get("version_gte") == "1.10.0", (
+        f"expected openskp version_gte='1.10.0', got {dep_elements[('python', 'openskp')].attrib!r}"
     )
     assert ("python", "defusedxml") in dep_elements, f"missing defusedxml dependency: {dep_elements}"
     assert ("python", "numpy") in dep_elements, f"missing numpy dependency: {dep_elements}"

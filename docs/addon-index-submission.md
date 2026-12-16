@@ -33,19 +33,19 @@ Checked against the [Addon Academy Quality Requirements](https://freecad.github.
   - `<depend type="internal">part</depend>`
   - `<depend type="internal" optional="true">assembly</depend>`
   - `<depend type="internal" optional="true">draft</depend>`
-  - `<depend type="python" version_gte="1.8.0">openskp</depend>` (added to `FreeCAD/Addons` `Allowed-Packages` in [FreeCAD/Addons#230](https://github.com/FreeCAD/Addons/issues/230))
+  - `<depend type="python" version_gte="1.10.0">openskp</depend>` (added to `FreeCAD/Addons` `Allowed-Packages` in [FreeCAD/Addons#230](https://github.com/FreeCAD/Addons/issues/230))
   - `<depend type="python">defusedxml</depend>` (present on `FreeCAD/Addons` `Data/Python/{3.10..3.14}/Allowed-Packages`)
   - `<depend type="python">numpy</depend>` (present on `FreeCAD/Addons` `Data/Python/{3.10..3.14}/Allowed-Packages`)
 
 ### Layout & Startup Registration (`<other>` Content Type)
 - [x] **`<other>` content entry, not `<workbench>`**: This add-on adds `.skp` file import/export handlers rather than a toolbar/workbench (`InitGui` class).
 - [x] **PEP 420 `freecad` namespace layout**: All importer, exporter, texture, ViewProvider, and preferences modules live under `freecad/openskp_importer/` (`importer.py`, `exporter.py`, `textures.py`, `view_providers.py`, `preferences.py`, `init.py`, `init_gui.py`), with **no** `freecad/__init__.py` (`L002`), **no** root `__init__.py` (`L001`), and **no** top-level `Init.py` or `InitGui.py` (which FreeCAD skips for `<other>` entries, see #14). `init.py` registers dotted module paths (`freecad.openskp_importer.importer` and `freecad.openskp_importer.exporter`), Coin/GUI code lives strictly in `view_providers.py` (never imported in console mode), and a thin root `importSKP.py` re-exports only the four legacy proxy classes so `.FCStd` files saved by v0.6.0 continue to open.
-- [x] **No `sys.path` mutation**: imports `openskp` normally from FreeCAD's Python environment, validating minimum version `>= 1.8.0` and required dependencies at import time without touching `sys.path`.
+- [x] **No `sys.path` mutation**: imports `openskp` normally from FreeCAD's Python environment, validating minimum version `>= 1.10.0` and required dependencies at import time without touching `sys.path`.
 - [x] **Verified at startup in CI**: `tests/test_registration.py` installs `git archive HEAD` into `FREECAD_USER_DATA/Mod/OpenSKP` and verifies both `package.xml`/layout compliance and `FreeCAD.getImportType("skp")` / `FreeCAD.getExportType("skp")` on **FreeCAD 1.1.3** and **FreeCAD 1.1.4**.
 
 ### Dependencies & Static Analysis (`Addon-Reports` / Bandit)
-- **External dependency (`openskp>=1.8.0`)**:
-  - `openskp` was added to FreeCAD's `Allowed-Packages` list in [FreeCAD/Addons#230](https://github.com/FreeCAD/Addons/issues/230), so `vendor/openskp` was removed and replaced with `<depend type="python" version_gte="1.8.0">openskp</depend>` (alongside `defusedxml` and `numpy`).
+- **External dependency (`openskp>=1.10.0`)**:
+  - `openskp` was added to FreeCAD's `Allowed-Packages` list in [FreeCAD/Addons#230](https://github.com/FreeCAD/Addons/issues/230), so `vendor/openskp` was removed and replaced with `<depend type="python" version_gte="1.10.0">openskp</depend>` (alongside `defusedxml` and `numpy`).
 - **Bandit scan (`bandit -r` with `Addon-Reports` `skips: ["B101", "B110"]`)**:
   - `freecad/` and root `importSKP.py` shim: **0 findings**.
 
@@ -76,6 +76,6 @@ Native SketchUp (.skp, versions 3 through 2026) import and export for FreeCAD 1.
 What it supports:
 - Import: exact B-rep planar faces/loops (Part.Face / Part.Compound rather than triangle soup), SketchUp component & group hierarchy via App::Part + App::Link (or optional FreeCAD 1.x Assembly::AssemblyObject containers, or per-tag merged compounds for very large models), optional watertight solid sewing (MakeSolids), optional analytic cylinder/cone/sphere & planar arc fitting (FitCurvedSurfaces), loose-edge/framing runs & true arcs/circles, per-face material colours, and SketchUp tag visibility.
 - Export: writes FreeCAD objects, materials, and tags to native .skp files.
-- Packaging & layout: uses `<freecadmin>1.1.0</freecadmin>`, `<other>` content type (file-format importer/exporter with no workbench GUI), and namespaced startup registration in `freecad/openskp_importer/init.py` (no top-level `Init.py` / `InitGui.py`, no `sys.path` modification). Runtime Python dependencies (`openskp>=1.8.0`, `numpy`, `defusedxml`) are declared in `package.xml` and are on `Allowed-Packages`.
+- Packaging & layout: uses `<freecadmin>1.1.0</freecadmin>`, `<other>` content type (file-format importer/exporter with no workbench GUI), and namespaced startup registration in `freecad/openskp_importer/init.py` (no top-level `Init.py` / `InitGui.py`, no `sys.path` modification). Runtime Python dependencies (`openskp>=1.10.0`, `numpy`, `defusedxml`) are declared in `package.xml` and are on `Allowed-Packages`.
 - CI: automated headless + Xvfb GUI test suite on official FreeCAD 1.1.3 and 1.1.4 Linux AppImages on every push/PR, including clean-room `Mod/` startup registration checks.
 ```

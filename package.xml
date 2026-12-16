@@ -22,7 +22,7 @@
     <depend type="internal">part</depend>
     <depend type="internal" optional="true">assembly</depend>
     <depend type="internal" optional="true">draft</depend>
-    <depend type="python" version_gte="1.8.0">openskp</depend>
+    <depend type="python" version_gte="1.10.0">openskp</depend>
     <depend type="python">defusedxml</depend>
     <depend type="python">numpy</depend>
 
