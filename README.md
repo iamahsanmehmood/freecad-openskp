@@ -382,7 +382,7 @@ just a slower constant.
 Install **OpenSKP** from **Tools → Addon Manager** (once listed
 on the official FreeCAD Addon Index). The Addon Manager reads `package.xml`
 and automatically installs the required Python dependencies
-(`openskp>=1.8.0`, `defusedxml`, and `numpy`) into FreeCAD's Python
+(`openskp>=1.10.0`, `defusedxml`, and `numpy`) into FreeCAD's Python
 environment.
 
 ### Manual installation
@@ -413,23 +413,23 @@ into FreeCAD's Python environment:
      run `pip` using FreeCAD's own Python executable (or from FreeCAD's
      built-in Python console):
      ```bash
-     pip install "openskp>=1.8.0"
+     pip install "openskp>=1.10.0"
      ```
      (`openskp` pulls in `defusedxml` and `numpy` automatically.)
    - **Debian / Ubuntu system FreeCAD packages** (e.g. `apt install freecad`,
      which uses the system Python and does not preinstall `defusedxml` — see
      [#62](https://github.com/iamahsanmehmood/freecad-openskp/issues/62)):
-     install `python3-defusedxml` from APT and install `openskp>=1.8.0` into
+     install `python3-defusedxml` from APT and install `openskp>=1.10.0` into
      FreeCAD's Python environment:
      ```bash
      sudo apt install python3-defusedxml
-     pip install "openskp>=1.8.0"
+     pip install "openskp>=1.10.0"
      ```
      (Use FreeCAD's Addon Manager or a virtual environment if your Debian/Ubuntu
      system Python enforces PEP 668 `--break-system-packages`.)
 
 Restart FreeCAD, then **File → Open** or **File → Import** a `.skp` file. If a
-required Python dependency is missing or `openskp` is older than `1.8.0`, the
+required Python dependency is missing or `openskp` is older than `1.10.0`, the
 add-on prints one clear installation/upgrade message in the Report View instead
 of failing with a traceback.
 

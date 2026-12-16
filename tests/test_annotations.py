@@ -291,8 +291,8 @@ def check_real_2021_annotations():
 def check_dimension_planes_and_capilla():
     """Verifies offset rule, unresolved endpoints, '<>' -> '$dim', and #623 screen texts:
     - capilla_quiroz_v17.skp builds 1 positioned leaderless text (openskp#604)
-      and 26 resolved dimensions (20 carrying Dimension.offset_vector, openskp#621),
-      counts its 2 unresolved dimensions, and keeps every Normal orthogonal.
+      and 28 resolved dimensions (22 carrying Dimension.offset_vector, openskp#621),
+      leaves none unresolved, and keeps every Normal orthogonal.
     - Scalar offset alone (offset_vector=None) sits directly on a-b.
     - openskp#623 screen texts (leader_type == 0 / screen_position with (0,0,0)
       points) are skipped, and '<>' in custom dimension text maps to '$dim'.
@@ -312,15 +312,15 @@ def check_dimension_planes_and_capilla():
         dims = [
             o for o in doc.Objects if getattr(o, "SketchUpAnnotationKind", "") == "linear_dimension"
         ]
-        assert len(dims) == 26, len(dims)
-        assert stats["dimensions_skipped_unresolved"] == 2, stats
+        assert len(dims) == 28, len(dims)
+        assert stats["dimensions_skipped_unresolved"] == 0, stats
         offset_dims = 0
         for idx, d in enumerate(dims):
             _assert_normal_orthogonal(d, f"capilla dim[{idx}]")
             mid = (d.Start + d.End) * 0.5
             if (d.Dimline - mid).Length > 1.0:
                 offset_dims += 1
-        assert offset_dims == 20, offset_dims
+        assert offset_dims == 22, offset_dims
     finally:
         App.closeDocument(doc.Name)
 
@@ -410,10 +410,10 @@ def check_draft_failure_orphan_cleanup_and_isolation(path):
             stats = importer.last_import_stats
             assert stats["faces_built"] == want_cap_faces and want_cap_faces > 0, stats
             assert stats["dimensions_built"] == 0 and stats["texts_built"] == 0, stats
-            assert stats["annotation_failures"] == 27, stats
+            assert stats["annotation_failures"] == 29, stats
             orphans = [o.Name for o in doc.Objects if "Orphan" in o.Name]
             assert not orphans, f"orphan Draft objects left behind: {orphans}"
-            assert sum("failed to create 27 annotation(s)" in w for w in stats["warnings"]) == 1, stats["warnings"]
+            assert sum("failed to create 29 annotation(s)" in w for w in stats["warnings"]) == 1, stats["warnings"]
         finally:
             App.closeDocument(doc.Name)
     finally:

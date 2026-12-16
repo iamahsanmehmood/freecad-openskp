@@ -22,11 +22,11 @@ Copy (or symlink) the cloned folder into FreeCAD's `Mod/` directory as
 `OpenSKP` so FreeCAD picks it up (`Help → About → "Report an
 issue"` shows your `Mod/` path). Restart FreeCAD.
 
-Install the runtime dependency (`openskp>=1.8.0`, which also brings in
+Install the runtime dependency (`openskp>=1.10.0`, which also brings in
 `defusedxml` and `numpy`) into FreeCAD's Python environment:
 
 ```bash
-pip install "openskp>=1.8.0"
+pip install "openskp>=1.10.0"
 ```
 
 (When installed through FreeCAD's Addon Manager, `package.xml` installs these
