@@ -259,8 +259,9 @@ def _without_text_placements(snap):
 
 # Fixtures the pinned pre-textures importer reads differently for reasons
 # unrelated to textures: it shows content hidden in SketchUp (Edit > Hide),
-# which now imports hidden (test_hierarchy.check_hidden_in_sketchup).
-NOT_LIKE_BASELINE = {"hidden_in_sketchup_2021.skp"}
+# which now imports hidden (test_hierarchy.check_hidden_in_sketchup and, for
+# capilla's one hidden line, check_loose_lines_hidden_in_sketchup).
+NOT_LIKE_BASELINE = {"hidden_in_sketchup_2021.skp", "capilla_quiroz_v17.skp"}
 
 
 def _load_main_importskp_if_available(tmp_dir: str):

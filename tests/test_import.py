@@ -45,7 +45,8 @@ FIXTURES_DIR = os.path.join(
 # framing file (see importer.py's module docstring and the README).
 EXPECTED = {
     "SU_File.skp": (32, 0, 0, 0, 1, 0),
-    "capilla_quiroz_v17.skp": (192, 0, 0, 20, 1, 0),
+    # One of its 20 loose edges is hidden in SketchUp, so it is in a second object.
+    "capilla_quiroz_v17.skp": (192, 0, 0, 20, 2, 0),
     # a loose arc (one real arc edge, not a polyline), a disc and a half disc (two faces); see
     # check_arcs. The same model saved as SketchUp 2017 (classic container) and 2021 (VFF).
     "arcs_2017.skp": (2, 0, 0, 1, 1, 0),

@@ -474,7 +474,8 @@ def _make_arc_edge(definition, edge_ids):
     arc = arcs.get(curve_id)
     if arc is None:
         return None
-    if sum(1 for e in definition.edges.values() if e.curve_id == curve_id) != len(edge_ids):
+    all_edges = getattr(definition, "all_edges", definition.edges)
+    if sum(1 for e in all_edges.values() if e.curve_id == curve_id) != len(edge_ids):
         return None
 
     params = _circle_arc_params(arc)
@@ -1988,21 +1989,24 @@ def _bucket_label(key):
 
 class _DefinitionFaces:
     """A definition seen with only some of its faces and edges; every other
-    attribute is the definition's own."""
+    attribute is the definition's own. ``all_edges`` still has every edge, to
+    tell a whole curve from one only partly in this view."""
 
     def __init__(self, definition, faces, edges):
         self._definition = definition
         self.faces = faces
         self.edges = edges
+        self.all_edges = definition.edges
 
     def __getattr__(self, name):
         return getattr(self._definition, name)
 
 def _visible_and_hidden_faces(definition, stats):
-    """``(visible, hidden)`` views of ``definition`` for faces hidden in
-    SketchUp: ``(definition, None)`` when none is. ``hidden`` holds the hidden
-    faces and their edges; ``visible`` the other faces and every edge except
-    those only hidden faces use, so those edges don't turn into loose wires.
+    """``(visible, hidden)`` views of ``definition`` for faces and loose edges
+    hidden in SketchUp: ``(definition, None)`` when none is. ``hidden`` holds
+    the hidden faces with their edges and the hidden loose edges; ``visible``
+    the other faces and every other edge, without those only hidden faces use,
+    so those edges don't turn into loose wires.
     Kept on ``stats`` so each definition is split once and the views (and
     their ids) live as long as the import."""
     cache = stats.setdefault("_face_views", {})
@@ -2011,16 +2015,22 @@ def _visible_and_hidden_faces(definition, stats):
         return hit[1], hit[2]
     faces = definition.faces
     hidden_ids = {fid for fid, f in faces.items() if getattr(f, "hidden", False)}
-    if not hidden_ids:
+
+    def used_edges(fs):
+        return {eid for f in fs for lp in f.loops for eid, _sign in lp}
+
+    # openskp.loose_edge_runs() returns hidden edges too. Edges of faces are not
+    # split off: hiding one only changes how the face's outline is drawn.
+    hidden_loose = {eid for eid, e in definition.edges.items() if getattr(e, "hidden", False)}
+    if hidden_loose:
+        hidden_loose -= used_edges(faces.values())
+    if not hidden_ids and not hidden_loose:
         views = (definition, None)
     else:
-        def used_edges(fs):
-            return {eid for f in fs for lp in f.loops for eid, _sign in lp}
-
         visible_faces = {fid: f for fid, f in faces.items() if fid not in hidden_ids}
         hidden_faces = {fid: f for fid, f in faces.items() if fid in hidden_ids}
         on_visible = used_edges(visible_faces.values())
-        on_hidden = used_edges(hidden_faces.values())
+        on_hidden = used_edges(hidden_faces.values()) | hidden_loose
         views = (
             _DefinitionFaces(
                 definition,
