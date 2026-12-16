@@ -708,6 +708,75 @@ def check_hidden_in_sketchup():
           "and export writes SketchUp's Hide flag back)")
 
 
+def check_loose_lines_hidden_in_sketchup():
+    """Loose lines hidden in SketchUp (Edit > Hide) go into the hidden object,
+    like hidden faces, and not among the visible lines. A hidden edge of a
+    visible face stays part of that face. An arc with one hidden segment stays
+    straight segments: neither part of it is the whole arc."""
+    import openskp
+
+    path = os.path.join(FIXTURES_DIR, "_hidden_lines_tmp.skp")
+    b = openskp.create()
+    square = [(0, 0, 0), (40, 0, 0), (40, 40, 0), (0, 40, 0)]
+    with b.add_component_definition("Part") as part:
+        part.add_face(square, hidden_edges=True)
+        part.add_polyline([(0, 0, 10), (40, 0, 10), (40, 40, 10)])
+        part.add_polyline([(0, 0, 20), (40, 0, 20)], hidden_edges=True)
+        part.add_arc((20, 20, 30), (0, 0, 1), 10, 0.0, 1.5, num_segments=6)
+        part.add_arc((20, 20, 40), (0, 0, 1), 10, 0.0, 1.5, num_segments=6, hidden_edges=True)
+    with b.add_component_definition("Only hidden lines") as lines:
+        lines.add_polyline([(0, 0, 0), (0, 0, 50)], hidden_edges=True)
+    b.add_instance(part)
+    b.add_instance(lines, translation=(100, 0, 0))
+    b.save(path)
+
+    def edge_counts(objects):
+        return {
+            o.Label: (len(o.Shape.Faces), len(o.Shape.Edges), o.Visibility, bool(getattr(o, "SketchUpHidden", False)))
+            for o in objects
+        }
+
+    try:
+        # Visible: 4 edges of the face, 2 of the polyline, 1 arc. Hidden: 1 line, 1 arc.
+        doc = App.newDocument()
+        try:
+            importer.import_skp(path, doc, merge=False)
+            got = edge_counts(o for o in doc.Objects if o.TypeId.startswith("Part::Feature"))
+            assert got == {
+                "Part geometry": (1, 7, True, False),
+                f"Part geometry {HIDDEN}": (0, 2, False, True),
+                f"Only hidden lines geometry {HIDDEN}": (0, 1, False, True),
+            }, got
+            assert importer.last_import_stats["edge_runs_built"] == 5, importer.last_import_stats
+            assert importer.last_import_stats["arcs_built"] == 2, importer.last_import_stats
+        finally:
+            App.closeDocument(doc.Name)
+        doc = App.newDocument()
+        try:
+            importer.import_skp(path, doc, merge=True)
+            got = edge_counts(o for o in doc.Objects if o.TypeId.startswith("Part::Feature"))
+            assert got == {"Layer0": (1, 7, True, False), f"Layer0 {HIDDEN}": (0, 3, False, True)}, got
+        finally:
+            App.closeDocument(doc.Name)
+
+        # One segment of the visible arc hidden: 5 straight segments shown, 1 hidden.
+        model = openskp.SkpFile.open(path).parse()
+        definition = next(d for d in model.definitions.values() if d.name == "Part")
+        arc_edges = [e for e in definition.edges.values() if e.curve_id is not None and not e.hidden
+                     and abs(definition.vertices[e.v1_id].z - 30) < 1e-6]
+        assert len(arc_edges) == 6, len(arc_edges)
+        arc_edges[0].hidden = True
+        shown, hidden = importer._visible_and_hidden_faces(definition, {})
+        runs = [ids for ids, _v, _c in openskp.loose_edge_runs(shown) if ids[0] in {e.id for e in arc_edges}]
+        assert sum(len(ids) for ids in runs) == 5, runs
+        assert all(importer._make_arc_edge(shown, ids) is None for ids in runs), runs
+        assert arc_edges[0].id in hidden.edges and arc_edges[0].id not in shown.edges
+        assert importer._make_arc_edge(hidden, [arc_edges[0].id]) is None
+    finally:
+        os.remove(path)
+    print("check_loose_lines_hidden_in_sketchup: OK (hidden loose lines import hidden in both layouts)")
+
+
 def _export_and_read(doc):
     import openskp
 
@@ -734,6 +803,7 @@ def _main():
     check_fixture_component_round_trip()
     check_large_hierarchy_warning()
     check_hidden_in_sketchup()
+    check_loose_lines_hidden_in_sketchup()
     checked = 0
     for name in sorted(os.listdir(FIXTURES_DIR)):
         if name.endswith(".skp") and not name.startswith("_"):

@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Loose lines hidden in SketchUp (Edit > Hide) import hidden, in the "(hidden in SketchUp)" object that already holds hidden faces; they used to show among the visible lines.
 - Require `openskp>=1.10.0` (was `>=1.8.0`). Dimensions of 2020 and earlier files attached to something inside a component are imported instead of being skipped; SketchUp 2025 materials that share one picture show it, where some showed a bump map as their colour; and more files open (SketchUp 3, 4 and 5 files with component thumbnails, older files with images from before 2014).
 - Address the remaining FreeCAD Addon Index review items (FreeCAD/Addons#216): rename `<name>` in `package.xml` from `OpenSKP Import-Export` to `OpenSKP` (keeping the `BaseApp/Preferences/Mod/OpenSKP` parameter path unchanged), simplify `<content>` to bare `<other />` (dropping the redundant `<name>` and legacy `<subdirectory>./</subdirectory>` while preserving Addon Manager's "Other" category filter), make `OpenSKPPreferencesPage.saveSettings()` all-or-nothing with full rollback and visible error reporting, exclude `docs/` from the release zip in `release.yml` (and rename its top-level folder from `OpenSKPImporter/` to `OpenSKP/`), and remove the unreferenced root `icon.png`. **Manual-install upgrade note:** if you installed an earlier release by hand, delete the old `Mod/OpenSKPImporter` folder first; your settings are kept. Addon Manager installs are not affected.
 

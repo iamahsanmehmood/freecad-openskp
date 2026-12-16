@@ -65,7 +65,7 @@ rebuilt on its own.
   hidden; a tag on a nested instance is kept in the link's `SketchUpLayer`
   property, and hides that link when the tag is hidden.
 - A group or component hidden in SketchUp itself (Edit > Hide, apart from
-  any tag) imports as a hidden link. Faces hidden that way go into a
+  any tag) imports as a hidden link. Faces and loose lines hidden that way go into a
   second object next to the definition's geometry, labelled "(hidden in
   SketchUp)" and hidden too. Each of these objects has `SketchUpHidden`
   set, and nothing is left out: show it again to see it. Export writes it
@@ -302,7 +302,7 @@ back on, independent of every other layer. Verified against a real
 145-definition structural-framing production file: 11 distinct layers,
 2 genuinely hidden in the source file (cladding layers) - both objects
 correctly imported hidden, structural framing alone visible by default.
-Faces, groups and components hidden in SketchUp itself (Edit > Hide) go
+Faces, loose lines, groups and components hidden in SketchUp itself (Edit > Hide) go
 into one more object per tag, labelled for example "Layer0 (hidden in
 SketchUp)", imported hidden.
 
