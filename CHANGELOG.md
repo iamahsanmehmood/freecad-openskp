@@ -7,15 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
+## [0.8.0] - 2026-12-16
 
-- Add Qt translation support (FreeCAD/Addons#216 M4): register `freecad/openskp_importer/resources/translations` via `FreeCADGui.addLanguagePath` / `FreeCADGui.updateLocale` in `init_gui.py`, wrap preferences page strings, `IMPORT_PREFERENCES` labels/descriptions, progress bar text, undo step names, dialog messages, and document tree labels (`SketchUp textures`, `SketchUp components`, `Annotations`, `(hidden in SketchUp)`, etc.) in `App.Qt.translate` / `App.Qt.QT_TRANSLATE_NOOP` under the `"OpenSKP"` context (keeping Report-view logs English), ship the `OpenSKP.ts` source template, document how to contribute translations in `CONTRIBUTING.md`, and add headless and GUI tests verifying translated UI/tree labels and round-trip parity with English.
+**If you installed an earlier release by hand,** delete the old `Mod/OpenSKPImporter` folder first; your settings are kept. The release zip's folder is now `OpenSKP/`. Addon Manager installs are not affected.
 
-### Changed
-
-- Loose lines hidden in SketchUp (Edit > Hide) import hidden, in the "(hidden in SketchUp)" object that already holds hidden faces; they used to show among the visible lines.
-- Require `openskp>=1.10.0` (was `>=1.8.0`). Dimensions of 2020 and earlier files attached to something inside a component are imported instead of being skipped; SketchUp 2025 materials that share one picture show it, where some showed a bump map as their colour; and more files open (SketchUp 3, 4 and 5 files with component thumbnails, older files with images from before 2014).
-- Address the remaining FreeCAD Addon Index review items (FreeCAD/Addons#216): rename `<name>` in `package.xml` from `OpenSKP Import-Export` to `OpenSKP` (keeping the `BaseApp/Preferences/Mod/OpenSKP` parameter path unchanged), simplify `<content>` to bare `<other />` (dropping the redundant `<name>` and legacy `<subdirectory>./</subdirectory>` while preserving Addon Manager's "Other" category filter), make `OpenSKPPreferencesPage.saveSettings()` all-or-nothing with full rollback and visible error reporting, exclude `docs/` from the release zip in `release.yml` (and rename its top-level folder from `OpenSKPImporter/` to `OpenSKP/`), and remove the unreferenced root `icon.png`. **Manual-install upgrade note:** if you installed an earlier release by hand, delete the old `Mod/OpenSKPImporter` folder first; your settings are kept. Addon Manager installs are not affected.
+- feat: the add-on's texts can be translated: preferences page, progress bar, undo names, messages and the labels in the document tree. `OpenSKP.ts` is the template, and `CONTRIBUTING.md` says how to add a language (FreeCAD/Addons#216 M4) (#72, #73)
+- feat(import): loose lines hidden in SketchUp (Edit > Hide) import hidden, in the "(hidden in SketchUp)" object that already holds hidden faces; they used to show among the visible lines (#75)
+- chore: require `openskp>=1.10.0` (was `>=1.8.0`) (#74), which brings these import fixes:
+  - dimensions of 2020 and earlier files that are attached to something inside a component are imported instead of being skipped
+  - SketchUp 2025 materials that share one picture show it, where some showed a bump map as their colour
+  - more files open: SketchUp 3, 4 and 5 files with component thumbnails, and older files with images from before 2014
+- fix: saving the preferences page is all-or-nothing: if one value can't be saved, the others go back to what they were and the error is shown (#71)
+- chore: the remaining FreeCAD Addon Index review items (FreeCAD/Addons#216): the add-on's name in `package.xml` is `OpenSKP` (settings stay under the same `BaseApp/Preferences/Mod/OpenSKP` path), `<content>` is a bare `<other />`, `docs/` is no longer in the release zip, and the unused root `icon.png` is gone (#71)
 
 ## [0.7.0] - 2026-12-14
 
