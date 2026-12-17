@@ -203,6 +203,58 @@ def check_link_placements(path):
         App.closeDocument(doc.Name)
 
 
+def check_uniform_scale_survives_reopen():
+    """Scaled components keep their size when the document is saved and opened
+    again (#62). The three scales come out of the instance matrix, so rounding
+    can leave them one bit apart. FreeCAD then reads the link back at full
+    size: a part placed at 1/200 was shown 200 times too big."""
+    import math
+
+    import openskp
+
+    scale, count = 0.004655808, 60
+    b = openskp.create()
+    with b.add_component_definition("Cube") as cube:
+        cube.add_face([(0, 0, 0), (0, 10, 0), (10, 10, 0), (10, 0, 0)])
+        cube.add_face([(0, 0, 10), (10, 0, 10), (10, 10, 10), (0, 10, 10)])
+    for i in range(count):
+        a, e = math.radians(7 * i), math.radians(11 * i)
+        ca, sa, ce, se = math.cos(a), math.sin(a), math.cos(e), math.sin(e)
+        rotation = (ca, -sa * ce, sa * se, sa, ca * ce, -ca * se, 0.0, se, ce)
+        b.add_instance(cube, matrix3x3=tuple(v * scale for v in rotation), translation=(i, 0, 0), name=f"Cube {i}")
+    src = os.path.join(FIXTURES_DIR, "_uniform_scale_tmp.skp")
+    saved = os.path.join(FIXTURES_DIR, "_uniform_scale_tmp.FCStd")
+
+    def scales(doc):
+        return {o.Label: tuple(o.ScaleVector) for o in doc.Objects if o.TypeId == "App::Link"}
+
+    doc = None
+    try:
+        with open(src, "wb") as f:
+            f.write(b.to_bytes())
+        doc = App.newDocument()
+        importer.import_skp(src, doc, merge=False)
+        before = scales(doc)
+        assert len(before) == count, f"{len(before)} links, expected {count}"
+        doc.saveAs(saved)
+        App.closeDocument(doc.Name)
+        doc = App.openDocument(saved)
+        after = scales(doc)
+        wrong = {k: (before[k], v) for k, v in after.items()
+                 if max(abs(x - y) for x, y in zip(before[k], v)) > 1e-9 * scale}
+        assert after.keys() == before.keys() and not wrong, (
+            f"{len(wrong)} of {count} links changed size after reopening, for example {sorted(wrong.items())[:2]}"
+        )
+        assert all(abs(abs(v) - scale) < 1e-9 for s in after.values() for v in s), sorted(after.items())[:2]
+        print(f"check_uniform_scale_survives_reopen: OK ({count} links)")
+    finally:
+        if doc is not None:
+            App.closeDocument(doc.Name)
+        for path in (src, saved):
+            if os.path.exists(path):
+                os.remove(path)
+
+
 def _save_export_sample(src_path, out_name):
     out_dir = os.environ.get("SKP_EXPORT_OUT")
     if out_dir:
@@ -800,6 +852,7 @@ def _main():
         check_merge_preference(synthetic)
     finally:
         os.remove(synthetic)
+    check_uniform_scale_survives_reopen()
     check_fixture_component_round_trip()
     check_large_hierarchy_warning()
     check_hidden_in_sketchup()

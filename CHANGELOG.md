@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- fix(import): components scaled the same in all directions keep their size when the imported document is saved and opened again. Some came back at full size, so a part placed at 1/200 was 200 times too big. Documents saved before this fix need a new import (#62)
+
 ## [0.8.0] - 2026-12-16
 
 **If you installed an earlier release by hand,** delete the old `Mod/OpenSKPImporter` folder first; your settings are kept. The release zip's folder is now `OpenSKP/`. Addon Manager installs are not affected.

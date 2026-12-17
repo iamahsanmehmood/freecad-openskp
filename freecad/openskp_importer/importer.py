@@ -3133,6 +3133,13 @@ def _link_transform(m13):
     det = (a[0] * (b[1] * c[2] - b[2] * c[1])
            - a[1] * (b[0] * c[2] - b[2] * c[0])
            + a[2] * (b[0] * c[1] - b[1] * c[0]))
+    # Three scales that differ only by rounding are made exactly equal. FreeCAD
+    # keeps a link's uniform scale in its separate ``Scale`` property too, but
+    # only if the three are the same to the last bit; otherwise ``Scale`` stays
+    # 1. Saving rounds them to the same digits, and on opening FreeCAD then
+    # takes ``Scale`` and resets the link to full size (freecad-openskp#62).
+    if max(lengths) - min(lengths) <= 1e-9 * max(lengths):
+        lengths = [lengths[0]] * 3
     if det < 0:
         lengths[0] = -lengths[0]
         unit[0] = [-v for v in unit[0]]
