@@ -69,7 +69,7 @@ def _set_face_metadata_properties(obj, colors, face_materials, face_tags):
     tags on ``obj`` in native ``App::PropertyStringList`` properties so they
     survive saving and reopening ``.FCStd`` documents (#55)."""
     shape = getattr(obj, "Shape", None)
-    n_faces = len(shape.Faces) if (shape is not None and not shape.isNull()) else 0
+    n_faces = shape.countElement("Face") if (shape is not None and not shape.isNull()) else 0
     if n_faces == 0:
         return
 
@@ -2195,7 +2195,7 @@ def _create_geometry_object(
     import json
 
     tex_ctx = stats.get("_tex_ctx")
-    if tex_ctx is not None and face_uvs is not None and len(face_uvs) == len(shape.Faces) and _has_any_textured_face(face_uvs):
+    if tex_ctx is not None and face_uvs is not None and len(face_uvs) == shape.countElement("Face") and _has_any_textured_face(face_uvs):
         needed_mats = {}
         needed_blobs = {}
         for rec in face_uvs:
@@ -2248,7 +2248,7 @@ def _create_geometry_object(
     obj.Shape = shape
     _set_face_metadata_properties(obj, colors, face_materials, face_tags)
     if App.GuiUp and hasattr(obj, "ViewObject") and obj.ViewObject is not None:
-        if len(colors) == len(shape.Faces):
+        if len(colors) == shape.countElement("Face"):
             obj.ViewObject.DiffuseColor = colors
     return obj
 
