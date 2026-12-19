@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
 
       # Builds the same install-ready zip as a manual release: repo content
-      # minus .git/tests/__pycache__/docs, under an OpenSKP/ prefix so
+      # minus .git/tests/__pycache__/docs/tools, under an OpenSKP/ prefix so
       # extracting it drops straight into FreeCAD's Mod/ directory.
       - name: Build release zip
         run: |
@@ -25,7 +25,7 @@ jobs:
           TAG = os.environ["GITHUB_REF_NAME"]
           OUT = f"freecad-openskp-{TAG}.zip"
           PREFIX = "OpenSKP"
-          EXCLUDE_DIRS = {".git", "tests", "__pycache__", ".github", "docs"}
+          EXCLUDE_DIRS = {".git", "tests", "__pycache__", ".github", "docs", "tools"}
 
           with zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED) as zf:
               for root, dirs, files in os.walk("."):
