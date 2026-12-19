@@ -1880,7 +1880,7 @@ def _build_own_geometry(
         stats["faces_built"] += 1
         shape = _make_face_shape(definition, face, allowed_curve_counts, stats)
         if shape is not None:
-            faces = shape.Faces
+            faces = [shape] if shape.ShapeType == "Face" else shape.Faces
             # Flatten only this source face's triangles, preserving component
             # nesting and a face-only leaf compound for downstream CAD tools.
             shapes.extend(faces)
@@ -2141,7 +2141,12 @@ def _get_local_shape(
         child_uv_map = uv_cache.get(child_key, {}) if track_uvs else None
         child_meta_map = meta_cache.get(child_key, {})
         for layer_name, (child_shape, child_colors) in child_buckets.items():
-            placed = child_shape.copy()
+            # transformed(copy=False): a copy that is only moved or rotated keeps
+            # sharing the child's geometry under a new placement. Copying it
+            # at every nesting level made a 174 MB model need far more memory
+            # than the PC had (#79). OCCT still copies the geometry when the
+            # placement scales or mirrors, so the result is the same.
+            placed = child_shape.transformed(matrix, False, True)
             # checkScale=True: without it, Shape.transformShape() silently
             # falls back to OCCT's similarity-only gp_Trsf transform, which
             # cannot represent non-uniform scale and collapses it to the
@@ -2153,7 +2158,6 @@ def _get_local_shape(
             # (uniform scale/rotation-only placements, the vast majority),
             # only doing the more general math when a placement actually
             # needs it.
-            placed.transformShape(matrix, False, True)
             # A placement hidden in SketchUp hides everything inside it.
             b = bucket(_hidden_bucket(layer_name) if inst.hidden else layer_name)
             b["shapes"].append(placed)
@@ -3341,7 +3345,7 @@ class _HierarchyImport:
 
     def _apply_colors(self, obj, colors):
         self.stats["object_face_colors"][obj.Name] = colors
-        if App.GuiUp and len(colors) == len(obj.Shape.Faces):
+        if App.GuiUp and len(colors) == obj.Shape.countElement("Face"):
             obj.ViewObject.DiffuseColor = colors
 
     @staticmethod
@@ -4390,7 +4394,7 @@ def _import_merged(doc, model, stats, progress, annotations=False, skp_parsed=No
             _set_face_metadata_properties(obj, colors, l_mats, l_tags)
             stats["layer_face_colors"][obj_label] = colors
             if App.GuiUp:
-                if len(colors) == len(shape.Faces):
+                if len(colors) == shape.countElement("Face"):
                     obj.ViewObject.DiffuseColor = colors
                 if layer_hidden.get(layer_name, False) and not hidden_in_skp:
                     obj.ViewObject.Visibility = False

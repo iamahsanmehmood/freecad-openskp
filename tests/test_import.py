@@ -486,6 +486,77 @@ def check_partial_read_warning():
     print("check_partial_read_warning: OK")
 
 
+def check_placed_copies_share_geometry():
+    """freecad-openskp#79: a 174 MB model never finished importing because every
+    placed copy of a component, at every nesting level, was a full copy of its
+    geometry. Copies that are only moved or rotated now share it; a scaled copy
+    still gets its own scaled geometry. Positions are checked against matrices
+    this test authors, also after saving and reopening the document."""
+    import openskp
+
+    builder = openskp.create()
+    with builder.add_component_definition("Tile") as tile:
+        tile.add_face([(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)])
+    ROT_Z = (0, -1, 0, 1, 0, 0, 0, 0, 1)  # 90deg about Z
+    with builder.add_component_definition("Pair") as pair:
+        pair.add_instance(tile, translation=(0, 0, 0))
+        pair.add_instance(tile, matrix3x3=ROT_Z, translation=(40, 0, 0))
+    builder.add_instance(pair, translation=(0, 0, 0))
+    builder.add_instance(pair, translation=(0, 100, 0))
+    builder.add_instance(tile, matrix3x3=(2, 0, 0, 0, 2, 0, 0, 0, 2), translation=(200, 0, 0))
+
+    path = os.path.join(FIXTURES_DIR, "_shared_copies_tmp.skp")
+    saved = os.path.join(FIXTURES_DIR, "_shared_copies_tmp.FCStd")
+    with open(path, "wb") as f:
+        f.write(builder.to_bytes())
+
+    MM = importer.INCH_TO_MM
+    square = [(0, 0), (10, 0), (10, 10), (0, 10)]
+    rotated = [(40 - y, x) for x, y in square]
+    expected = sorted(
+        [(x * MM, y * MM) for x, y in square]
+        + [(x * MM, y * MM) for x, y in rotated]
+        + [(x * MM, (y + 100) * MM) for x, y in square]
+        + [(x * MM, (y + 100) * MM) for x, y in rotated]
+        + [((200 + 2 * x) * MM, 2 * y * MM) for x, y in square]
+    )
+
+    def corners(shape):
+        return sorted((round(v.X, 6), round(v.Y, 6)) for f in shape.Faces for v in f.Vertexes)
+
+    def same_points(got, want):
+        return len(got) == len(want) and all(
+            abs(a[0] - b[0]) < 1e-6 and abs(a[1] - b[1]) < 1e-6 for a, b in zip(got, want, strict=True)
+        )
+
+    doc = App.newDocument()
+    try:
+        importer.import_skp(path, doc, merge=True)
+        objs = [o for o in doc.Objects if hasattr(o, "Shape")]
+        assert len(objs) == 1, f"expected 1 layer object, got {len(objs)}"
+        faces = objs[0].Shape.Faces
+        assert len(faces) == 5, f"expected 5 faces, got {len(faces)}"
+        assert same_points(corners(objs[0].Shape), expected), (corners(objs[0].Shape), expected)
+        area = 10 * MM * 10 * MM
+        small = [f for f in faces if abs(f.Area - area) < 1e-6]
+        big = [f for f in faces if abs(f.Area - 4 * area) < 1e-6]
+        assert len(small) == 4 and len(big) == 1, [f.Area for f in faces]
+        assert all(f.isPartner(small[0]) for f in small), "moved and rotated copies should share one face"
+        assert not big[0].isPartner(small[0]), "the scaled copy needs its own scaled face"
+        doc.saveAs(saved)
+    finally:
+        App.closeDocument(doc.Name)
+        os.remove(path)
+    doc = App.openDocument(saved)
+    try:
+        objs = [o for o in doc.Objects if hasattr(o, "Shape")]
+        assert same_points(corners(objs[0].Shape), expected), "positions changed after reopening"
+    finally:
+        App.closeDocument(doc.Name)
+        os.remove(saved)
+    print("check_placed_copies_share_geometry: OK (4 shared copies, 1 scaled copy, same after reopening)")
+
+
 def _main():
     _checked = 0
     for _name in os.listdir(FIXTURES_DIR):
@@ -496,6 +567,7 @@ def _main():
         f"expected to check {len(EXPECTED)} fixtures, found {_checked} .skp files in {FIXTURES_DIR}"
     )
     check_nonuniform_scale()
+    check_placed_copies_share_geometry()
     check_arcs("arcs_2017.skp")
     check_arcs("arcs_2021.skp")
     check_scale_term("instance_scale_term_2021.skp")
