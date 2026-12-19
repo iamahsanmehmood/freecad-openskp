@@ -7,8 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- fix(import): big models with many placed components import without running out of memory. Copies that are only moved or rotated now share their geometry instead of being copied at every nesting level, and face counts no longer build a list of every face. A 174 MB model that froze the PC at 4% now imports (#79)
-- fix: the message for an openskp that is too old now gives the real steps (Tools > Addon Manager, the gear button, Open Python Dependencies, Update All, restart FreeCAD). CI checks that our minimum openskp is never above the version FreeCAD's Addon Manager installs; 0.8.0 and 0.8.1 asked for 1.10.0 while it installed 1.9.0 (#62)
+## [0.8.2] - 2026-12-19
+
+- fix(import): big models with many placed components import without running out of memory. Copies that are only moved or rotated now share their geometry instead of being copied at every nesting level, and face counts no longer build a list of every face. A 174 MB model that froze the PC at 4% now imports (#79) (#81)
+- fix: the message for an openskp that is too old now gives the real steps (Tools > Addon Manager, the gear button, Open Python Dependencies, Update All, restart FreeCAD). CI checks that our minimum openskp is never above the version FreeCAD's Addon Manager installs; 0.8.0 and 0.8.1 asked for 1.10.0 while it installed 1.9.0 (#62) (#80)
 
 ## [0.8.1] - 2026-12-17
 
