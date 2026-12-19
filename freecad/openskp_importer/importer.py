@@ -224,7 +224,9 @@ def _format_old_openskp_message(found_version):
         found_desc = "the installed openskp version could not be determined"
     return (
         f"OpenSKP requires openskp>={MIN_OPENSKP_VERSION_STR}, "
-        f"but {found_desc}. Upgrade it via FreeCAD's Addon Manager or run: "
+        f"but {found_desc}. To update it: Tools > Addon Manager, the gear button, "
+        "Open Python Dependencies, Update All, then restart FreeCAD. Without the "
+        "Addon Manager, run with FreeCAD's own Python: "
         f'pip install --upgrade "openskp>={MIN_OPENSKP_VERSION_STR}".'
     )
 
