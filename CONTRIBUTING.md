@@ -142,6 +142,17 @@ shapes instead of rebuilding per placement`.
    don't let that drift out of date.
 4. Open a PR using the [template](.github/PULL_REQUEST_TEMPLATE.md).
 
+## Raising the minimum openskp version
+
+FreeCAD's Addon Manager does not install the newest openskp. It installs the
+exact version pinned in FreeCAD/Addons'
+[`Data/Python/<version>/constraints.txt`](https://github.com/FreeCAD/Addons/tree/main/Data/Python),
+whatever `package.xml` asks for, and a bot raises that pin about once a week.
+So never raise `MIN_OPENSKP_VERSION` (and `version_gte` in `package.xml`)
+above that pin: the add-on would stop working for every Addon Manager user.
+After an openskp release, wait until the pin has moved.
+`python tools/check_openskp_pin.py` checks it, and CI runs it on every PR.
+
 ## Reporting bugs / suggesting features
 
 Use the [Bug Report](.github/ISSUE_TEMPLATE/bug_report.md) or

@@ -14,7 +14,7 @@ jobs:
       - name: Lint add-on with ruff and check package.xml matches CHANGELOG.md
         run: |
           python3 -m pip install --quiet ruff
-          ruff check freecad importSKP.py
+          ruff check freecad importSKP.py tools
           python3 - <<'PYEOF'
           import re, xml.etree.ElementTree as ET
           ns = "https://wiki.freecad.org/Package_Metadata"
@@ -28,6 +28,12 @@ jobs:
           assert dt == m.group(2), f"package.xml <date>{dt}</date> != CHANGELOG.md {m.group(2)}"
           print(f"package.xml matches CHANGELOG.md release {ver} ({dt})")
           PYEOF
+
+      # FreeCAD's Addon Manager installs the openskp version pinned in
+      # FreeCAD/Addons' constraints.txt, whatever package.xml asks for. A
+      # minimum above that pin breaks the add-on for every Addon Manager user.
+      - name: Check our minimum openskp against FreeCAD's pinned version
+        run: python3 tools/check_openskp_pin.py
 
       # FreeCAD isn't a normal pip package - it's tested against the real,
       # official Linux AppImage FreeCAD itself publishes on its GitHub
