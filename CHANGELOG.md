@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- fix(import): the layout is chosen by the components a model places, not by every component stored in the file. SketchUp keeps deleted components until Purge Unused is run, and those pushed smaller models into the merged layout, which needs far more memory when parts are placed many times. A file with 2,054 definitions of which 425 are placed now takes about 4 GB instead of 11 GB, and a quarter of the time (#79)
+
 ## [0.8.2] - 2026-12-19
 
 - fix(import): big models with many placed components import without running out of memory. Copies that are only moved or rotated now share their geometry instead of being copied at every nesting level, and face counts no longer build a list of every face. A 174 MB model that froze the PC at 4% now imports (#79) (#81)

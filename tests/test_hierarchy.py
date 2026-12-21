@@ -673,6 +673,49 @@ def check_large_hierarchy_warning():
     )
 
 
+def check_unplaced_definitions_not_counted():
+    """The automatic layout counts placed definitions only (#79). 5 placed and
+    1,000 unplaced ones give the hierarchy without the unplaced; an explicit
+    merge=False still imports every one of them."""
+    import tempfile
+
+    import openskp
+
+    b = openskp.create()
+    with b.add_component_definition("Leaf") as leaf:
+        leaf.add_face([(0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0)])
+    with b.add_component_definition("Holder") as holder:
+        holder.add_instance(leaf, translation=(5.0, 0.0, 0.0))
+    placed = [holder]
+    for i in range(3):
+        with b.add_component_definition(f"Placed_{i}") as comp:
+            comp.add_face([(0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0)])
+        placed.append(comp)
+    for i in range(importer._LARGE_HIERARCHY_DEFINITION_THRESHOLD):
+        with b.add_component_definition(f"Unused_{i}") as comp:
+            comp.add_face([(0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0)])
+    for i, comp in enumerate(placed):
+        b.add_instance(comp, translation=(10.0 * i, 0.0, 0.0))
+
+    App.ParamGet(importer._PARAM_PATH).RemBool("MergeOnImport")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "mostly_unplaced.skp")
+        with open(path, "wb") as f:
+            f.write(b.to_bytes())
+        for merge_arg, reason, unplaced in ((None, "automatic", 0), (False, "argument", 1000)):
+            doc = App.newDocument()
+            try:
+                importer.import_skp(path, doc, merge=merge_arg)
+                stats = importer.last_import_stats
+                assert (stats["layout"], stats["layout_reason"]) == ("hierarchy", reason), stats
+                assert stats["unplaced_components"] == unplaced, stats["unplaced_components"]
+                assert stats["components"] == 5 + unplaced, stats["components"]
+                assert stats["links"] == 5, stats["links"]
+            finally:
+                App.closeDocument(doc.Name)
+    print("check_unplaced_definitions_not_counted: OK (5 placed, 1,000 unplaced)")
+
+
 HIDDEN_FIXTURE = os.path.join(FIXTURES_DIR, "hidden_in_sketchup_2021.skp")
 HIDDEN = "(hidden in SketchUp)"
 
@@ -855,6 +898,7 @@ def _main():
     check_uniform_scale_survives_reopen()
     check_fixture_component_round_trip()
     check_large_hierarchy_warning()
+    check_unplaced_definitions_not_counted()
     check_hidden_in_sketchup()
     check_loose_lines_hidden_in_sketchup()
     checked = 0
