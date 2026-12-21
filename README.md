@@ -46,7 +46,7 @@ under Tools > Edit parameters > `BaseApp/Preferences/Mod/OpenSKP`, named below;
 the page stores a value only when it differs from its default. Arguments passed
 to `freecad.openskp_importer.importer.import_skp()` from Python override them.
 
-**Component hierarchy** (the default below 1,000 definitions): the model tree
+**Component hierarchy** (the default below 1,000 placed definitions): the model tree
 follows SketchUp's own structure, so each part can be inspected, measured or
 rebuilt on its own.
 
@@ -56,7 +56,8 @@ rebuilt on its own.
   **SketchUp components** group, holding its own faces and loose edges as
   one shape, and a link for every component or group placed inside it.
   Components that are defined in the file but not placed anywhere are
-  imported too.
+  imported too, unless they bring the file to 1,000 or more definitions;
+  then only the placed ones are (`MergeOnImport` = `false` imports them all).
 - Every placement is an `App::Link` to its definition, labelled with the
   instance's name, carrying its position, rotation, non-uniform scale and
   mirroring. Edit a definition and every placement follows.
@@ -79,13 +80,13 @@ rebuilt on its own.
   placed copy of the component's geometry instead, labelled "(sheared
   copy)", and reported in the console.
 
-**Merged** (automatic at 1,000+ definitions, or on demand): one compound per
+**Merged** (automatic at 1,000+ placed definitions, or on demand): one compound per
 SketchUp tag, with no component objects. It is much lighter for a large model,
 where thousands of definitions would each become an `App::Part` with its own
 origin (see
 [Performance](#performance-on-large-files--read-this-before-importing-a-big-model)).
-When `MergeOnImport` is not set, files below 1,000 definitions use the
-component hierarchy and files with **1,000 or more** definitions switch to the
+When `MergeOnImport` is not set, files that place fewer than 1,000 definitions
+use the component hierarchy and files that place **1,000 or more** switch to the
 merged layout automatically, printing a console message with the definition
 count and how to force the hierarchy. Requesting assemblies (`ImportAssemblies`
 set to `true` or `assemblies=True`) also keeps the component hierarchy unless
@@ -333,7 +334,7 @@ unique component/group definitions, 358,188 faces in the final compound:
 Those numbers are for the merged layout. In the component hierarchy the
 same file would become one `App::Part` per definition and one `App::Link` per
 placement (thousands of objects, each `App::Part` with its own origin), so
-models with 1,000 or more definitions switch to the merged layout automatically
+models that place 1,000 or more definitions switch to the merged layout automatically
 unless you explicitly choose the hierarchy (see [What it does](#what-it-does)).
 
 **Hierarchy vs. merged layout (`tests/bench_large_hierarchy.py`)** — measured on
@@ -356,9 +357,9 @@ or Qt model-tree items exist, whereas in the real GUI every `App::Part` brings 7
 origin objects (8 view providers per part before its geometry and links), pushing
 1,000 definitions past +1.5 GB / 23 s and 5,000 definitions past +7.1 GB / 2m 48s
 (over 9x the time and 5x the memory of `merge=True`). When `MergeOnImport` is not
-set, files with **1,000 or more** definitions therefore import in the merged
+set, files that place **1,000 or more** definitions therefore import in the merged
 layout automatically and print a console message stating how many definitions
-the file has and how to keep the component hierarchy (`MergeOnImport` set to
+the file places and how to keep the component hierarchy (`MergeOnImport` set to
 `false` under `Tools > Edit parameters > BaseApp/Preferences/Mod/OpenSKP`, or
 `merge=False` from Python). An explicit `MergeOnImport` preference (`true` or
 `false`) or `merge=True/False` argument always wins; when the hierarchy layout

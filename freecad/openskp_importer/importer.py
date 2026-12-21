@@ -63,9 +63,9 @@ polygon boundaries by default; with curved_surfaces=True (or FitCurvedSurfaces),
 analytic circles and circular arcs bounding planar faces become real FreeCAD
 circle/arc edges too (see _make_curved_loop_wire).
 
-Component hierarchy (the default below 1,000 definitions; see _HierarchyImport):
+Component hierarchy (the default below 1,000 placed definitions; see _HierarchyImport):
 one App::Part per component definition and one App::Link per placement, the way
-SketchUp organises the model (freecad-openskp#5). Models with 1,000 or more
+SketchUp organises the model (freecad-openskp#5). Models that place 1,000 or more
 definitions import in the merged layout automatically unless the user explicitly
 chose the hierarchy via MergeOnImport=false or merge=False (#38); both layouts
 show the same geometry.
@@ -2306,9 +2306,28 @@ def _merge_on_import_preference():
     set by the user, or ``None`` when the key is not set (#38)."""
     return _stored_bool_preference("MergeOnImport")
 
+def _placed_definition_count(model):
+    """How many definitions the model actually places, directly or inside other
+    placed components. SketchUp keeps deleted and never-placed components in the
+    file until Purge Unused is run, so this can be far below
+    ``len(model.definitions)`` (#79)."""
+    seen = set()
+    todo = [inst.ref_idx for inst in model.root.instances]
+    while todo:
+        ref = todo.pop()
+        if ref in seen:
+            continue
+        definition = model.definitions.get(ref)
+        if definition is None:
+            continue
+        seen.add(ref)
+        todo.extend(inst.ref_idx for inst in definition.instances)
+    return len(seen)
+
 def _resolve_import_layout(merge_arg, num_definitions, assemblies_requested=False):
     """Returns ``(merge_bool, layout_reason)`` where ``layout_reason`` is
-    ``'argument'``, ``'preference'``, ``'assemblies'`` or ``'automatic'`` (#38)."""
+    ``'argument'``, ``'preference'``, ``'assemblies'`` or ``'automatic'`` (#38).
+    ``num_definitions`` is the number of placed definitions (#79)."""
     if merge_arg is not None:
         return bool(merge_arg), "argument"
     pref = _merge_on_import_preference()
@@ -3220,9 +3239,11 @@ class _HierarchyImport:
         annotations=False,
         skp_parsed=None,
         filepath=None,
+        skip_unplaced=False,
     ):
         self.doc = doc
         self.model = model
+        self.skip_unplaced = bool(skip_unplaced)
         self.stats = stats
         self.progress = progress
         self.title = title
@@ -3818,7 +3839,7 @@ class _HierarchyImport:
         # Components that are defined in the file but not placed anywhere
         # (#5: "this would also allow recovering any Components that are not
         # placed anywhere"). Groups and images only exist where placed.
-        for definition in self.model.definitions.values():
+        for definition in () if self.skip_unplaced else self.model.definitions.values():
             if id(definition) in self.built_definitions or definition is root:
                 continue
             if definition.is_group or getattr(definition, "is_image", False):
@@ -3906,20 +3927,22 @@ def import_skp(
 
     Two layouts:
 
-    - **Component hierarchy** (the default below 1,000 definitions, or when
+    - **Component hierarchy** (the default below 1,000 placed definitions, or when
       ``merge=False``): one object per component definition and a link per
       placement, the way SketchUp organises the model; see _HierarchyImport.
-    - **Merged** (automatic at 1,000+ definitions when ``MergeOnImport`` is
+    - **Merged** (automatic at 1,000+ placed definitions when ``MergeOnImport`` is
       unset, or when ``merge=True``): one Part::Feature compound per SketchUp
       tag; see _import_merged. Lighter for a very large model, where
       thousands of definitions would each become an object.
 
     ``merge=None`` checks the ``MergeOnImport`` preference (Tools > Edit
     parameters, BaseApp/Preferences/Mod/OpenSKP): an explicit ``true`` or
-    ``false`` always wins; when unset, models below 1,000 definitions (or when
+    ``false`` always wins; when unset, models that place fewer than 1,000 definitions (or when
     assemblies are requested via ``ImportAssemblies`` or ``assemblies=True``)
-    keep the component hierarchy and models with 1,000 or more definitions
-    switch to the merged layout automatically (#38). An explicit ``merge=True``
+    keep the component hierarchy and models that place 1,000 or more switch
+    to the merged layout automatically (#38). Definitions the file holds but
+    does not place are not counted, and when they bring the total to 1,000 or
+    more they are left out of the automatic layout (#79). An explicit ``merge=True``
     or ``merge=False`` argument always wins over all of these.
 
     ``solids=True`` sews each component's own faces and turns every closed
@@ -4017,14 +4040,29 @@ def _import_skp_impl(
         App.Console.PrintWarning(f"openskp: {message}\n")
 
     num_definitions = len(model.definitions)
+    num_placed = _placed_definition_count(model)
     merge, layout_reason = _resolve_import_layout(
-        merge, num_definitions, assemblies_requested=bool(assemblies)
+        merge, num_placed, assemblies_requested=bool(assemblies)
     )
+    # The merged layout never builds components that are not placed. When a file
+    # gets the hierarchy only because most of its definitions are unplaced, leave
+    # them out here too: thousands of unused parts would cost more than the model.
+    skip_unplaced = (
+        not merge
+        and layout_reason == "automatic"
+        and num_definitions >= _LARGE_HIERARCHY_DEFINITION_THRESHOLD
+    )
+    if skip_unplaced:
+        App.Console.PrintMessage(
+            f"openskp: {os.path.basename(filepath)} has {num_definitions} component/group "
+            f"definitions but places only {num_placed}; the unplaced ones are not imported. "
+            "To import them too, pass merge=False or set MergeOnImport to false\n"
+        )
     layout_name = "merged" if merge else "hierarchy"
     auto_merged = bool(merge and layout_reason == "automatic")
     if auto_merged:
         App.Console.PrintMessage(
-            f"openskp: {os.path.basename(filepath)} has {num_definitions} component/group "
+            f"openskp: {os.path.basename(filepath)} places {num_placed} component/group "
             "definitions; imported in the merged layout automatically for speed. To keep the "
             "component hierarchy instead, set MergeOnImport to false (Tools > Edit parameters > "
             "BaseApp/Preferences/Mod/OpenSKP) or pass merge=False\n"
@@ -4167,6 +4205,7 @@ def _import_skp_impl(
                 annotations=use_annotations,
                 skp_parsed=skp_parsed,
                 filepath=filepath,
+                skip_unplaced=skip_unplaced,
             ).run()
             built = stats["components"]
 
