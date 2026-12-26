@@ -1668,7 +1668,6 @@ def main():
             def _gs_sig(skp_file):
                 skp_h = openskp.SkpFile.open(skp_file)
                 mod = skp_h.parse()
-                lmap = (getattr(skp_h, "_parsed", None) or {}).get("layer_id_to_name") or {}
                 mnames = {m.id: m.name for m in mod.materials}
                 d_counts = {}
                 for d in mod.definitions.values():
@@ -1676,7 +1675,7 @@ def main():
                         continue
                     cc = {}
                     for f in d.faces.values():
-                        k = (mnames.get(f.material_id, ""), lmap.get(f.layer, "Layer0") if f.layer else "Layer0")
+                        k = (mnames.get(f.material_id, ""), f.layer_name or "Layer0")
                         cc[k] = cc.get(k, 0) + 1
                     d_counts[d.name] = cc
                 return sorted(m.name for m in mod.materials), sorted(
