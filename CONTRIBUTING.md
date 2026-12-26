@@ -137,8 +137,7 @@ shapes instead of rebuilding per placement`.
    numbers (face counts, timings) in the PR description are far more
    useful than "works for me."
 3. Update the README if the change affects what's supported or verified —
-   this project is deliberately honest about what's *not* yet done
-   (materials/layers aren't carried over either direction, for instance);
+   this project is deliberately honest about what's *not* yet done;
    don't let that drift out of date.
 4. Open a PR using the [template](.github/PULL_REQUEST_TEMPLATE.md).
 
