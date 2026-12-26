@@ -112,7 +112,7 @@ def _extract_coin_texture_state(node):
             pts = []
             for idx in range(cnt):
                 v = n.point[idx]
-                xy = v.getValue() if hasattr(v, "getValue") else tuple(v)
+                xy = v[0], v[1]  # SbVec2f.getValue() is a bare pointer in the pivy of FreeCAD 26.3
                 pts.append((round(float(xy[0]), 5), round(float(xy[1]), 5)))
             uv_lists.append(pts)
         if hasattr(n, "getNumChildren"):
