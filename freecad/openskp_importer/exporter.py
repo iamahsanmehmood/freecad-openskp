@@ -305,8 +305,10 @@ def _shapes_made_from(obj):
 
 def _is_from_sketchup(obj):
     """Whether the import made ``obj`` (it gives its objects properties in the
-    group "SketchUp")."""
-    return any(obj.getGroupOfProperty(name) == "SketchUp" for name in getattr(obj, "PropertiesList", ()))
+    group "SketchUp", and the merged layout's objects a name of their own)."""
+    return getattr(obj, "Name", "").startswith("SketchUpImport_") or any(
+        obj.getGroupOfProperty(name) == "SketchUp" for name in getattr(obj, "PropertiesList", ())
+    )
 
 def _is_left_out(child, container):
     """Whether ``child`` is hidden and stays out of the export: what a boolean
@@ -407,6 +409,51 @@ def _export_leaves(exportList):
 
 last_export_stats = None
 
+def _loose_edge_count(shape):
+    """The lines and arcs in ``shape`` that bound no face."""
+    if shape.ShapeType == "Edge":
+        return 1
+    if shape.ShapeType == "Wire":
+        return len(shape.Edges)
+    if shape.ShapeType == "Compound":
+        return sum(_loose_edge_count(s) for s in shape.SubShapes)
+    return 0
+
+_ANNOTATION_PROXY_TYPES = ("Text", "DraftText", "Label", "Dimension", "LinearDimension", "AngularDimension")
+
+def _is_annotation(obj):
+    """Whether ``obj`` is a text, a label or a dimension."""
+    return (
+        _is_type(obj, "App::Annotation")
+        or _is_type(obj, "App::AnnotationLabel")
+        or getattr(getattr(obj, "Proxy", None), "Type", None) in _ANNOTATION_PROXY_TYPES
+    )
+
+def _count_left_out(obj, stats):
+    """Counts what ``obj`` shows that the export can't write: texts and
+    dimensions (also those in an "Annotations" group) and meshes."""
+    if getattr(obj, "SketchUpAnnotations", False):
+        for child in getattr(obj, "Group", ()):
+            _count_left_out(child, stats)
+    elif _is_annotation(obj):
+        stats["annotations_left_out"] = stats.get("annotations_left_out", 0) + 1
+    elif hasattr(obj, "Mesh") or hasattr(obj, "Points"):
+        stats["meshes_left_out"] = stats.get("meshes_left_out", 0) + 1
+
+def _lost_on_export(stats):
+    """What the export could not write, one phrase per kind, for the warning."""
+    return [
+        text.format(stats[key])
+        for key, text in (
+            ("loose_edges_left_out", "{} loose line(s) or arc(s)"),
+            ("annotations_left_out", "{} text(s) or dimension(s)"),
+            ("meshes_left_out", "{} mesh(es) or point cloud(s)"),
+            ("faces_skipped", "{} face(s)"),
+            ("materials_failed", "{} material(s), whose faces use the default one"),
+        )
+        if stats.get(key)
+    ]
+
 def _polygon_coplanar_and_valid(points, holes=()):
     """True when ``points`` (and any ``holes``) form a non-degenerate planar
     polygon within openskp.create's tolerance, so add_face() will accept it."""
@@ -447,10 +494,11 @@ def _object_local_inverse_matrix(obj):
         return None
     return pl.toMatrix().inverse()
 
-def _tessellated_face_entries(face, i, transform, local_inv, mirrored, stats):
+def _tessellated_face_entries(face, i, transform, local_inv, mirrored):
     """Appendable ``_extract_shape_faces`` entries for ``face`` as triangles of
     its own tessellation, each facing the way the face does. ``None`` when
-    FreeCAD can't tessellate it; a degenerate triangle counts as skipped."""
+    FreeCAD can't tessellate it. A triangle without an area is left out;
+    nothing is lost with it."""
     try:
         tol = max(0.05, 0.01 * face.BoundBox.DiagonalLength)
         verts_mm, tris = face.tessellate(tol)
@@ -483,8 +531,6 @@ def _tessellated_face_entries(face, i, transform, local_inv, mirrored, stats):
             tri_loc = [loc_in[a], loc_in[b], loc_in[c]]
         if _polygon_coplanar_and_valid(tri_pts):
             entries.append((tri_pts, [], i, tri_loc, -1.0 if mirrored else 1.0))
-        else:
-            stats["faces_skipped"] += 1
     return entries
 
 def _extract_shape_faces(shape, transform, stats, local_inv=None):
@@ -497,13 +543,16 @@ def _extract_shape_faces(shape, transform, stats, local_inv=None):
     tessellation; only what can't be tessellated counts as skipped."""
     mirrored = transform.determinant() < 0
     extracted = []
+    loose = _loose_edge_count(shape)
+    if loose:
+        stats["loose_edges_left_out"] = stats.get("loose_edges_left_out", 0) + loose
     for i, face in enumerate(shape.Faces):
         if isinstance(face.Surface, (Part.Cylinder, Part.Cone, Part.Sphere, Part.Toroid)):
-            entries = _tessellated_face_entries(face, i, transform, local_inv, mirrored, stats)
-            if entries is None:
-                stats["faces_skipped"] += 1
-            else:
+            entries = _tessellated_face_entries(face, i, transform, local_inv, mirrored)
+            if entries:
                 extracted.extend(entries)
+            else:
+                stats["faces_skipped"] += 1
             continue
         outer = face.OuterWire
         outer_pts, local_outer_pts = _wire_points_inches_with_local(outer, transform, local_inv=local_inv)
@@ -523,7 +572,7 @@ def _extract_shape_faces(shape, transform, stats, local_inv=None):
         if _polygon_coplanar_and_valid(outer_pts, holes):
             extracted.append((outer_pts, holes, i, local_outer_pts, -1.0 if mirrored else 1.0))
             continue
-        entries = _tessellated_face_entries(face, i, transform, local_inv, mirrored, stats)
+        entries = _tessellated_face_entries(face, i, transform, local_inv, mirrored)
         if entries:
             stats["faces_tessellated"] = stats.get("faces_tessellated", 0) + 1
             extracted.extend(entries)
@@ -636,13 +685,21 @@ def _collect_export_plan(exportList, stats):
     ``(name, definition key, m3, translation, layer, hidden)``, where
     ``hidden`` is SketchUp's Hide flag: set on what is hidden in SketchUp
     (``_hidden_in_sketchup``) and on everything inside it, up to the next
-    definition."""
+    definition. The last item returned is the set of tags to write hidden:
+    those whose imported objects are all hidden."""
     selected = {_object_key(o) for o in exportList}
     definitions_by_key = {}
     ordered_definitions = []
     used_def_names = set()
     root_leaves = []
     root_instances = []
+    tag_shown = {}
+
+    def note_tag(obj, tag):
+        """Records whether an imported ``obj`` shows its ``tag``. What is
+        hidden by SketchUp's own Hide says nothing about the tag."""
+        if tag and _is_from_sketchup(obj) and not _hidden_in_sketchup(obj):
+            tag_shown[tag] = tag_shown.get(tag, False) or bool(getattr(obj, "Visibility", True))
 
     def shown_children(container):
         for child in _direct_children(container):
@@ -662,7 +719,10 @@ def _collect_export_plan(exportList, stats):
 
         def def_walk(obj, matrix, def_layer, is_root_target, hidden=False):
             if _is_skipped_export_group(obj):
+                _count_left_out(obj, stats)
                 return
+            if not is_root_target:
+                note_tag(obj, getattr(obj, "SketchUpLayer", ""))
             def_layer = getattr(obj, "SketchUpLayer", "") or def_layer
             if not is_root_target:
                 hidden = hidden or _hidden_in_sketchup(obj)
@@ -689,6 +749,7 @@ def _collect_export_plan(exportList, stats):
                 return
             shape = getattr(obj, "Shape", None)
             if shape is None or shape.isNull():
+                _count_left_out(obj, stats)
                 return
             leaf = matrix * obj.Placement.toMatrix().inverse() if is_root_target else matrix
             extracted = _extract_shape_faces(shape, leaf, stats, local_inv=_object_local_inverse_matrix(obj))
@@ -712,7 +773,9 @@ def _collect_export_plan(exportList, stats):
 
     def root_walk(obj, matrix, layer, hidden=False):
         if _is_skipped_export_group(obj):
+            _count_left_out(obj, stats)
             return
+        note_tag(obj, getattr(obj, "SketchUpLayer", ""))
         layer = getattr(obj, "SketchUpLayer", "") or layer
         hidden = hidden or _hidden_in_sketchup(obj)
         if _is_type(obj, "App::Link"):
@@ -738,13 +801,18 @@ def _collect_export_plan(exportList, stats):
             return
         shape = getattr(obj, "Shape", None)
         if shape is None or shape.isNull():
+            _count_left_out(obj, stats)
             return
         extracted = _extract_shape_faces(shape, matrix, stats, local_inv=_object_local_inverse_matrix(obj))
         if extracted:
             root_leaves.append((obj, extracted, layer, hidden))
 
     for obj in exportList:
-        if any(_object_key(a) in selected or _is_skipped_export_group(a) for a in _ancestors(obj)):
+        ancestors = list(_ancestors(obj))
+        if any(_object_key(a) in selected for a in ancestors):
+            continue
+        if any(_is_skipped_export_group(a) for a in ancestors):
+            _count_left_out(obj, stats)
             continue
         # Selected on its own, a hidden object is exported; selected together
         # with the boolean made from it, only the boolean is.
@@ -763,10 +831,13 @@ def _collect_export_plan(exportList, stats):
             initial_layer = ""
         else:
             initial_layer = getattr(obj, "Label", "")
+            if not _is_container(obj):
+                note_tag(obj, initial_layer)  # the merged layout: one object per tag
         # Selected inside something hidden in SketchUp: hidden too.
         root_walk(obj, base, initial_layer, any(_hidden_in_sketchup(a) for a in _ancestors(obj)))
 
-    return ordered_definitions, root_leaves, root_instances
+    hidden_tags = {tag for tag, shown in tag_shown.items() if not shown}
+    return ordered_definitions, root_leaves, root_instances, hidden_tags
 
 def _unique_material_export_name(base_name, used_mat_names):
     base = (base_name or "Material").strip() or "Material"
@@ -1205,7 +1276,8 @@ def export(exportList, filename):
     placement, non-uniform scale and mirroring (``matrix3x3``) and its
     ``SketchUpLayer`` tag. Plain objects outside links (such as merged-import
     compounds, sheared copies, or standalone FreeCAD shapes) stay loose
-    geometry at the file's root, keeping the flat export as a fallback.
+    geometry at the file's root, keeping the flat export as a fallback. What
+    can't be written is counted, and one warning at the end lists it.
 
     What was hidden in SketchUp itself (Edit > Hide) and is still hidden
     (``_hidden_in_sketchup``) is written with SketchUp's Hide flag: faces with
@@ -1233,12 +1305,14 @@ def export(exportList, filename):
         "definitions_written": 0, "instances_written": 0,
         "materials_written": 0, "materials_failed": 0, "layers_written": 0,
         "hidden_faces_written": 0, "hidden_instances_written": 0,
-        "hidden_left_out": 0,
+        "hidden_left_out": 0, "loose_edges_left_out": 0,
+        "annotations_left_out": 0, "meshes_left_out": 0,
+        "hidden_layers_written": 0, "warnings": [],
     }
     stats["objects_skipped"] = sum(
         1 for o in exportList if not _can_export(o) and not _is_texture_store(o)
     )
-    ordered_definitions, root_leaves, root_instances = _collect_export_plan(exportList, stats)
+    ordered_definitions, root_leaves, root_instances, hidden_tags = _collect_export_plan(exportList, stats)
 
     # openskp's writer requires materials, then layers, then component
     # definitions, then root-level faces and instances, in that exact order.
@@ -1272,7 +1346,8 @@ def export(exportList, filename):
     layer_handle_by_label = {}
     for layer in layer_names:
         if layer and layer != "Layer0" and layer not in layer_handle_by_label:
-            layer_handle_by_label[layer] = builder.add_layer(layer)
+            layer_handle_by_label[layer] = builder.add_layer(layer, hidden=layer in hidden_tags)
+            stats["hidden_layers_written"] += int(layer in hidden_tags)
 
     object_face_layer_handles = {
         oid: [layer_handle_by_label.get(t) if (t and t != "Layer0") else None for t in ftags]
@@ -1340,5 +1415,11 @@ def export(exportList, filename):
         f"{stats['instances_written']} instances, {stats['faces_written']} faces written, "
         f"{stats['faces_skipped']} skipped, {stats['objects_skipped']} objects skipped, "
         f"{stats['hidden_left_out']} hidden objects left out, "
-        f"{stats['materials_written']} materials, {stats['layers_written']} layers\n"
+        f"{stats['materials_written']} materials, {stats['layers_written']} layers "
+        f"({stats['hidden_layers_written']} hidden)\n"
     )
+    lost = _lost_on_export(stats)
+    if lost:
+        msg = f"{os.path.basename(filename)}: not everything was exported; left out: {', '.join(lost)}"
+        stats["warnings"].append(msg)
+        App.Console.PrintWarning(f"openskp export: {msg}\n")
