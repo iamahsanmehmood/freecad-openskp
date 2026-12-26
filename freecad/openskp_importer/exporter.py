@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import shutil
 
 import FreeCAD as App
 import Part
@@ -285,6 +286,41 @@ def _direct_children(container):
         if parent is None or parent.Name == container.Name:
             yield child
 
+def _object_key(obj):
+    """Identifies ``obj`` across every open document: names such as ``Part``
+    and ``Body`` are unique only inside one of them."""
+    name = getattr(obj, "Name", None)
+    if not name:
+        return str(id(obj))
+    return getattr(getattr(obj, "Document", None), "Name", ""), name
+
+def _shapes_made_from(obj):
+    """The objects whose own shape is made from ``obj``: the Part::Cut of a
+    tool, the Part::Fillet of a base. A link, a sketch placed on ``obj`` or a
+    dimension uses ``obj`` too, but does not replace it."""
+    return [
+        user for user in getattr(obj, "InList", ())
+        if _is_type(user, "Part::Feature") and not _is_type(user, "Part::Part2DObject")
+    ]
+
+def _is_from_sketchup(obj):
+    """Whether the import made ``obj`` (it gives its objects properties in the
+    group "SketchUp")."""
+    return any(obj.getGroupOfProperty(name) == "SketchUp" for name in getattr(obj, "PropertiesList", ()))
+
+def _is_left_out(child, container):
+    """Whether ``child`` is hidden and stays out of the export: what a boolean
+    was made from, or what the user hid. Imported content that is hidden with
+    its SketchUp tag or by SketchUp's own Hide is still exported. A hidden
+    plain group says nothing by itself; its children are looked at one by one."""
+    if getattr(child, "Visibility", True) or getattr(child, "SketchUpHidden", False):
+        return False
+    if _shapes_made_from(child):
+        return True
+    if _is_type(child, "App::DocumentObjectGroup"):
+        return False
+    return not (_is_from_sketchup(child) or _is_from_sketchup(container))
+
 def _is_definitions_group(obj):
     return bool(getattr(obj, "SketchUpDefinitions", False))
 
@@ -495,16 +531,44 @@ def _extract_shape_faces(shape, transform, stats, local_inv=None):
             stats["faces_skipped"] += 1
     return extracted
 
-def _link_local_matrix(link, target):
-    link_matrix = link.Placement.toMatrix()
-    scale = getattr(link, "ScaleVector", None)
-    if scale is not None and (scale.x, scale.y, scale.z) != (1.0, 1.0, 1.0):
-        s = App.Matrix()
-        s.scale(scale)
-        link_matrix = link_matrix * s
-    if getattr(link, "LinkTransform", False) and hasattr(target, "Placement"):
-        link_matrix = link_matrix * target.Placement.toMatrix()
-    return link_matrix
+def _scaled(matrix, scale):
+    if scale is None or (scale.x, scale.y, scale.z) == (1.0, 1.0, 1.0):
+        return matrix
+    s = App.Matrix()
+    s.scale(scale)
+    return matrix * s
+
+def _link_elements(link):
+    """``(placement, scale)`` for every copy a link shows: one for a plain
+    link, one per visible element for a link array (``ElementCount``).
+
+    While an array shows its elements in the tree (``ShowElement``), they hold
+    the placements and the link's own ``PlacementList`` can be out of date or
+    empty; otherwise the lists hold them."""
+    count = getattr(link, "ElementCount", 0) or 0
+    if count <= 0:
+        return [(None, None)]
+    elements = list(getattr(link, "ElementList", ()))
+    if elements:
+        copies = [(e.Placement, getattr(e, "ScaleVector", None)) for e in elements]
+    else:
+        placements = list(getattr(link, "PlacementList", ()))
+        scales = list(getattr(link, "ScaleList", ()))
+        copies = [
+            (placements[i] if i < len(placements) else None, scales[i] if i < len(scales) else None)
+            for i in range(count)
+        ]
+    return [copy for i, copy in enumerate(copies) if link.isElementVisible(str(i)) != 0]
+
+def _link_local_matrices(link, target, own_placement=True):
+    """Where a link puts its target, once per copy it shows. A link that is
+    itself the target of another link keeps its scale and its copies, but not
+    its own placement (``own_placement=False``): the outer link replaces it."""
+    base = _scaled(link.Placement.toMatrix() if own_placement else App.Matrix(), getattr(link, "ScaleVector", None))
+    moved = getattr(link, "LinkTransform", False) and hasattr(target, "Placement")
+    for placement, scale in _link_elements(link):
+        matrix = _scaled(base if placement is None else base * placement.toMatrix(), scale)
+        yield matrix * target.Placement.toMatrix() if moved else matrix
 
 def _matrix_to_skp_instance(matrix):
     """App.Matrix (row-major 4x4, translation in mm) -> (matrix3x3, translation_in)."""
@@ -573,15 +637,22 @@ def _collect_export_plan(exportList, stats):
     ``hidden`` is SketchUp's Hide flag: set on what is hidden in SketchUp
     (``_hidden_in_sketchup``) and on everything inside it, up to the next
     definition."""
-    selected = {o.Name for o in exportList if hasattr(o, "Name")}
+    selected = {_object_key(o) for o in exportList}
     definitions_by_key = {}
     ordered_definitions = []
     used_def_names = set()
     root_leaves = []
     root_instances = []
 
+    def shown_children(container):
+        for child in _direct_children(container):
+            if not _is_left_out(child, container):
+                yield child
+            elif not _is_skipped_export_group(child):
+                stats["hidden_left_out"] = stats.get("hidden_left_out", 0) + 1
+
     def collect_definition(target, visiting):
-        key = getattr(target, "Name", None) or str(id(target))
+        key = _object_key(target)
         if key in definitions_by_key:
             return definitions_by_key[key]
         if key in visiting:
@@ -602,19 +673,18 @@ def _collect_export_plan(exportList, stats):
                 sub_plan = collect_definition(sub_target, visiting | {key})
                 if sub_plan is None:
                     return
-                inst_mat = matrix * _link_local_matrix(obj, sub_target)
-                m3, trans = _matrix_to_skp_instance(inst_mat)
-                child_instances.append(
-                    (_resolve_link_instance_name(obj, sub_target), sub_plan["key"], m3, trans, def_layer, hidden)
-                )
+                inst_name = _resolve_link_instance_name(obj, sub_target)
+                for local in _link_local_matrices(obj, sub_target, own_placement=not is_root_target):
+                    m3, trans = _matrix_to_skp_instance(matrix * local)
+                    child_instances.append((inst_name, sub_plan["key"], m3, trans, def_layer, hidden))
                 return
             if _is_part_or_assembly(obj):
                 inner = matrix if is_root_target else matrix * obj.Placement.toMatrix()
-                for child in _direct_children(obj):
+                for child in shown_children(obj):
                     def_walk(child, inner, def_layer, False, hidden)
                 return
             if _is_type(obj, "App::DocumentObjectGroup"):
-                for child in _direct_children(obj):
+                for child in shown_children(obj):
                     def_walk(child, matrix, def_layer, False, hidden)
                 return
             shape = getattr(obj, "Shape", None)
@@ -652,19 +722,18 @@ def _collect_export_plan(exportList, stats):
             def_plan = collect_definition(target, frozenset())
             if def_plan is None:
                 return
-            inst_mat = matrix * _link_local_matrix(obj, target)
-            m3, trans = _matrix_to_skp_instance(inst_mat)
-            root_instances.append(
-                (_resolve_link_instance_name(obj, target), def_plan["key"], m3, trans, layer, hidden)
-            )
+            inst_name = _resolve_link_instance_name(obj, target)
+            for local in _link_local_matrices(obj, target):
+                m3, trans = _matrix_to_skp_instance(matrix * local)
+                root_instances.append((inst_name, def_plan["key"], m3, trans, layer, hidden))
             return
         if _is_part_or_assembly(obj):
             inner = matrix * obj.Placement.toMatrix()
-            for child in _direct_children(obj):
+            for child in shown_children(obj):
                 root_walk(child, inner, layer, hidden)
             return
         if _is_type(obj, "App::DocumentObjectGroup"):
-            for child in _direct_children(obj):
+            for child in shown_children(obj):
                 root_walk(child, matrix, layer, hidden)
             return
         shape = getattr(obj, "Shape", None)
@@ -675,7 +744,12 @@ def _collect_export_plan(exportList, stats):
             root_leaves.append((obj, extracted, layer, hidden))
 
     for obj in exportList:
-        if any(a.Name in selected or _is_skipped_export_group(a) for a in _ancestors(obj)):
+        if any(_object_key(a) in selected or _is_skipped_export_group(a) for a in _ancestors(obj)):
+            continue
+        # Selected on its own, a hidden object is exported; selected together
+        # with the boolean made from it, only the boolean is.
+        if not getattr(obj, "Visibility", True) and any(_object_key(u) in selected for u in _shapes_made_from(obj)):
+            stats["hidden_left_out"] = stats.get("hidden_left_out", 0) + 1
             continue
         parent_group = getattr(obj, "getParentGeoFeatureGroup", lambda: None)()
         base = parent_group.getGlobalPlacement().toMatrix() if parent_group is not None else App.Matrix()
@@ -1104,6 +1178,22 @@ def _write_extracted_faces(
                     App.Console.PrintLog(f"openskp export: skipping non-planar/triangulated face: {exc}\n")
             stats["faces_skipped"] += 1
 
+def _write_file(filename, data):
+    """Writes ``data`` next to ``filename`` and then puts it in its place, so
+    a write that fails halfway (a full disk) leaves an existing file whole."""
+    filename = os.path.realpath(filename)
+    temporary = f"{filename}.{os.getpid()}.tmp"
+    try:
+        with open(temporary, "xb") as f:
+            f.write(data)
+        if os.path.exists(filename):
+            shutil.copymode(filename, temporary)
+        os.replace(temporary, filename)
+    except BaseException:
+        if os.path.exists(temporary):
+            os.remove(temporary)
+        raise
+
 def export(exportList, filename):
     """Called by FreeCAD when exporting to .skp (File > Export).
 
@@ -1143,6 +1233,7 @@ def export(exportList, filename):
         "definitions_written": 0, "instances_written": 0,
         "materials_written": 0, "materials_failed": 0, "layers_written": 0,
         "hidden_faces_written": 0, "hidden_instances_written": 0,
+        "hidden_left_out": 0,
     }
     stats["objects_skipped"] = sum(
         1 for o in exportList if not _can_export(o) and not _is_texture_store(o)
@@ -1242,12 +1333,12 @@ def export(exportList, filename):
     stats["layers_written"] = len(layer_handle_by_label)
     last_export_stats = stats
 
-    with open(filename, "wb") as f:
-        f.write(builder.to_bytes())
+    _write_file(filename, builder.to_bytes())
 
     App.Console.PrintMessage(
         f"openskp export: {stats['definitions_written']} definitions, "
         f"{stats['instances_written']} instances, {stats['faces_written']} faces written, "
         f"{stats['faces_skipped']} skipped, {stats['objects_skipped']} objects skipped, "
+        f"{stats['hidden_left_out']} hidden objects left out, "
         f"{stats['materials_written']} materials, {stats['layers_written']} layers\n"
     )

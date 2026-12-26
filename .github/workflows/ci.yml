@@ -113,6 +113,9 @@ jobs:
       - name: Run export tests
         run: ${{ steps.locate.outputs.freecadcmd }} tests/test_export.py
 
+      - name: Run export review tests (hidden operands, link arrays, two documents, failed export)
+        run: ${{ steps.locate.outputs.freecadcmd }} tests/test_export_review.py
+
       - name: Run non-planar face regression tests
         run: ${{ steps.locate.outputs.freecadcmd }} tests/test_nonplanar.py
 
