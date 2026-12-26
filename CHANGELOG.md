@@ -7,10 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- fix(export): an export that fails leaves an existing file as it was. The file used to be emptied before the new content was ready (FreeCAD/Addons#216)
-- fix(export): hidden objects inside a part stay out of the file, such as the box and the cylinder a cut was made from. They used to be written on top of the result. Content of a hidden SketchUp tag, and what is hidden in SketchUp itself, is still exported (FreeCAD/Addons#216)
-- fix(export): objects with the same name in two open documents no longer replace each other (FreeCAD/Addons#216)
-- fix(export): a link array writes every visible element at its own place and scale, not just one copy; a link to a scaled link keeps that scale (FreeCAD/Addons#216)
+## [0.8.4] - 2026-12-26
+
+- fix(export): an export that fails leaves an existing file as it was. The file used to be emptied before the new content was ready (FreeCAD/Addons#216) (#90)
+- fix(export): hidden objects inside a part stay out of the file, such as the box and the cylinder a cut was made from. They used to be written on top of the result. Content of a hidden SketchUp tag, and what is hidden in SketchUp itself, is still exported (FreeCAD/Addons#216) (#90)
+- fix(export): objects with the same name in two open documents no longer replace each other (FreeCAD/Addons#216) (#90)
+- fix(export): a link array writes every visible element at its own place and scale, not just one copy; a link to a scaled link keeps that scale (FreeCAD/Addons#216) (#90)
+- chore: the whole test suite also runs on FreeCAD 26.3, and `SECURITY.md` says how to report a vulnerability in private (FreeCAD/Addons#216) (#91)
 
 ## [0.8.3] - 2026-12-21
 
