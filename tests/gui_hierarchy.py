@@ -782,8 +782,10 @@ def main():
 
         tex_uv_2017 = os.path.join(TESTS, "fixtures", "textures_uv_2017.skp")
         tex_uv_2021 = os.path.join(TESTS, "fixtures", "textures_uv_2021.skp")
-        # Hierarchy App::Part includes its Origin at z=0; merged compound spans the faces' own z=[1, 13] in.
-        tex_uv_hier_bounds_in = ((0.0, 62.0), (0.0, 32.0), (0.0, 13.0))
+        # The faces span z=[1, 13] in. FreeCAD 1.x also counts the hidden Origin of an App::Part,
+        # at z=0, in the bounds of the hierarchy; 26.3 does not.
+        origin_counts = int(App.Version()[0]) < 26
+        tex_uv_hier_bounds_in = ((0.0, 62.0), (0.0, 32.0), (0.0 if origin_counts else 1.0, 13.0))
         tex_uv_merged_bounds_in = ((0.0, 62.0), (0.0, 32.0), (1.0, 13.0))
 
         for ver_tag, uv_path in (("2017", tex_uv_2017), ("2021", tex_uv_2021)):
