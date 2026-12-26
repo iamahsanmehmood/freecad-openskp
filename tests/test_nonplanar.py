@@ -37,7 +37,7 @@ def polygon(points, holes=()):
             edges[index] = SimpleNamespace(id=index, v1_id=start, v2_id=end, curve_id=None)
             loop.append((index, 1))
         loops.append(loop)
-    face = SimpleNamespace(id=17, loops=loops, material_id=None)
+    face = SimpleNamespace(id=17, loops=loops, material_id=None, layer_name="")
     definition = SimpleNamespace(
         name="Synthetic polygon", faces={17: face}, vertices=vertices,
         edges=edges, instances=[], arcs={},
