@@ -878,9 +878,12 @@ def _make_face_shape(definition, face, curve_edge_counts=None, stats=None):
     # boundaries needs a separate implementation; it is outside this fallback.
     if len(loops) != 1:
         try:
-            return Part.Face([wires[0]])
+            outer_only = Part.Face([wires[0]])
         except Exception:
             return None
+        if stats is not None:
+            stats["faces_holes_filled"] = stats.get("faces_holes_filled", 0) + 1
+        return outer_only
     # A single SketchUp polygon can be slightly warped. Split it into planar
     # triangles instead of dropping it or moving shared boundary vertices.
     # _make_wire closes a polygon from its start vertices. Before repairing a
@@ -3197,6 +3200,21 @@ def _set_instance_name_property(obj, instance_name):
                         "The SketchUp instance name of this link; export writes it back")
     obj.SketchUpInstanceName = instance_name
 
+def _shown_faces_on_hidden_tags(model, layer_id_to_name):
+    """Faces that sit on a hidden tag themselves, not through the group or
+    component holding them. FreeCAD has no visibility per face: they show."""
+    hidden_tags = {layer.name for layer in model.layers if layer.hidden}
+    if not hidden_tags:
+        return 0
+    return sum(
+        1
+        for definition in [model.root, *model.definitions.values()]
+        for face in definition.faces.values()
+        if not face.hidden and _resolve_face_tag(face, layer_id_to_name) in hidden_tags
+    )
+
+_LOSS_COUNTERS = ("faces_skipped", "faces_holes_filled", "edge_runs_skipped")
+
 class _HierarchyImport:
     """Builds the document the way SketchUp organises the model (#5).
 
@@ -3600,6 +3618,8 @@ class _HierarchyImport:
             if tex_ctx is not None
             else {}
         )
+        for key in _LOSS_COUNTERS:
+            self.stats[key] = self.stats.get(key, 0) + scratch.get(key, 0)
         meta_layer_map = scratch["_merged_face_meta_cache"].get((id(child), child_material, "Layer0"), {})
         mat_fc = _to_freecad_matrix(inst.matrix)
 
@@ -4115,7 +4135,7 @@ def _import_skp_impl(
 
     t0 = time.time()
     stats = {
-        "faces_built": 0, "faces_skipped": 0, "placements": 0,
+        "faces_built": 0, "faces_skipped": 0, "faces_holes_filled": 0, "placements": 0,
         "edge_runs_built": 0, "edge_runs_skipped": 0, "arcs_built": 0,
         "hidden_layers": 0, "hidden_in_sketchup": 0, "merged": bool(merge),
         "layout": layout_name, "layout_reason": layout_reason,
@@ -4172,6 +4192,7 @@ def _import_skp_impl(
 
     skp_parsed = getattr(skp, "_parsed", None)
     stats["_layer_id_to_name"] = (skp_parsed or {}).get("layer_id_to_name") or {}
+    stats["faces_on_hidden_tags"] = _shown_faces_on_hidden_tags(model, stats["_layer_id_to_name"])
 
     opened_tx = False
     if not _has_active_transaction(doc):
@@ -4276,47 +4297,43 @@ def _import_skp_impl(
             except Exception as exc:
                 App.Console.PrintLog(f"openskp: could not restore GUI selection after import: {exc}\n")
 
-    base_file = os.path.basename(filepath)
+    lost = []
+    if stats["faces_skipped"]:
+        lost.append(f"skipped {stats['faces_skipped']} face(s)")
+    if stats["faces_holes_filled"]:
+        lost.append(f"filled the holes of {stats['faces_holes_filled']} face(s)")
+    if stats["edge_runs_skipped"]:
+        lost.append(f"skipped {stats['edge_runs_skipped']} loose line(s) or arc(s)")
+    if stats["faces_on_hidden_tags"]:
+        lost.append(f"shows {stats['faces_on_hidden_tags']} face(s) that are on a hidden tag")
     if stats["constrained_dimensions_skipped"]:
-        msg = f"{base_file}: skipped {stats['constrained_dimensions_skipped']} axis-constrained dimension(s)"
-        stats["warnings"].append(msg)
-        App.Console.PrintWarning(f"openskp: {msg}\n")
+        lost.append(f"skipped {stats['constrained_dimensions_skipped']} axis-constrained dimension(s)")
     if stats["dimensions_skipped_unresolved"]:
-        msg = f"{base_file}: skipped {stats['dimensions_skipped_unresolved']} dimension(s) with unresolved endpoints"
-        stats["warnings"].append(msg)
-        App.Console.PrintWarning(f"openskp: {msg}\n")
+        lost.append(f"skipped {stats['dimensions_skipped_unresolved']} dimension(s) with unresolved endpoints")
     if stats["texts_skipped_no_position"]:
-        msg = f"{base_file}: skipped {stats['texts_skipped_no_position']} text(s) without a 3D position"
-        stats["warnings"].append(msg)
-        App.Console.PrintWarning(f"openskp: {msg}\n")
+        lost.append(f"skipped {stats['texts_skipped_no_position']} text(s) without a 3D position")
     if stats["annotations_capped"]:
-        msg = (
-            f"{base_file}: capped imported annotations at {_MAX_IMPORTED_ANNOTATIONS} "
+        lost.append(
+            f"capped imported annotations at {_MAX_IMPORTED_ANNOTATIONS} "
             f"(skipped {stats['annotations_capped']} additional placement(s))"
         )
-        stats["warnings"].append(msg)
-        App.Console.PrintWarning(f"openskp: {msg}\n")
+    err_detail = stats.pop("_first_annotation_error", "error")
     if stats["annotation_failures"]:
-        err_detail = stats.pop("_first_annotation_error", "error")
-        msg = f"{base_file}: failed to create {stats['annotation_failures']} annotation(s) ({err_detail})"
-        stats["warnings"].append(msg)
-        App.Console.PrintWarning(f"openskp: {msg}\n")
-    else:
-        stats.pop("_first_annotation_error", None)
+        lost.append(f"failed to create {stats['annotation_failures']} annotation(s) ({err_detail})")
+    tex_details = stats.pop("_failed_texture_details", ())
     if stats["textures_failed"]:
-        tex_details = stats.pop("_failed_texture_details", ())
         preview = ", ".join(tex_details[:3])
         if len(tex_details) > 3:
             preview += f", +{len(tex_details) - 3} more"
-        msg = (
-            f"{base_file}: failed to read {stats['textures_failed']} texture(s)"
+        lost.append(
+            f"failed to read {stats['textures_failed']} texture(s)"
             + (f" ({preview})" if preview else "")
-            + "; affected faces use solid colours"
+            + ", affected faces use solid colours"
         )
+    if lost:
+        msg = f"{os.path.basename(filepath)}: not everything was imported: {'; '.join(lost)}"
         stats["warnings"].append(msg)
         App.Console.PrintWarning(f"openskp: {msg}\n")
-    else:
-        stats.pop("_failed_texture_details", None)
 
     common = (
         f"({stats['faces_built']} source faces, {stats['faces_skipped']} skipped; "

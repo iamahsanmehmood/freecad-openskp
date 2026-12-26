@@ -95,19 +95,16 @@ EXPECTED = {
 
 
 def _expected_warnings(fixture_name):
-    if fixture_name == "annotations_2017.skp":
-        return ["annotations_2017.skp: skipped 1 text(s) without a 3D position"]
-    if fixture_name == "annotations_2021.skp":
-        return ["annotations_2021.skp: skipped 1 text(s) without a 3D position"]
+    lost = []
     if fixture_name == "capilla_quiroz_v17.skp":
-        out = []
         unres = importer.last_import_stats.get("dimensions_skipped_unresolved", 0)
         if unres:
-            out.append(f"capilla_quiroz_v17.skp: skipped {unres} dimension(s) with unresolved endpoints")
+            lost.append(f"skipped {unres} dimension(s) with unresolved endpoints")
         if importer.last_import_stats.get("texts_skipped_no_position"):
-            out.append("capilla_quiroz_v17.skp: skipped 1 text(s) without a 3D position")
-        return out
-    return []
+            lost.append("skipped 1 text(s) without a 3D position")
+    elif fixture_name in ("annotations_2017.skp", "annotations_2021.skp"):
+        lost.append("skipped 1 text(s) without a 3D position")
+    return [f"{fixture_name}: not everything was imported: {'; '.join(lost)}"] if lost else []
 
 
 def check(fixture_name):
