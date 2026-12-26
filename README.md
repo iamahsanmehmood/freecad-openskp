@@ -379,6 +379,10 @@ just a slower constant.
 
 ## Installation
 
+**Tested with** FreeCAD 26.3 (Python 3.13) and 1.1.3 (Python 3.11): every change
+runs the whole test suite on both, on Linux. Start-up is also checked on 1.1.4.
+The add-on needs FreeCAD 1.1 or newer.
+
 ### FreeCAD Addon Manager (recommended)
 
 Install **OpenSKP** from **Tools → Addon Manager** (once listed
@@ -523,6 +527,11 @@ applied. `freecadcmd`'s headless mode still can't exercise
 `ViewObject`-dependent behavior at all (materials/layer visibility), so
 that half is checked both ways - data-only under `freecadcmd`, visually
 under the real GUI - rather than headlessly alone.
+
+## Security
+
+Please report security problems in private, through the repository's Security
+tab; see [SECURITY.md](SECURITY.md).
 
 ## Contributing
 

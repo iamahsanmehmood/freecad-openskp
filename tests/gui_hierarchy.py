@@ -112,7 +112,7 @@ def _extract_coin_texture_state(node):
             pts = []
             for idx in range(cnt):
                 v = n.point[idx]
-                xy = v.getValue() if hasattr(v, "getValue") else tuple(v)
+                xy = v[0], v[1]  # SbVec2f.getValue() is a bare pointer in the pivy of FreeCAD 26.3
                 pts.append((round(float(xy[0]), 5), round(float(xy[1]), 5)))
             uv_lists.append(pts)
         if hasattr(n, "getNumChildren"):
@@ -782,8 +782,10 @@ def main():
 
         tex_uv_2017 = os.path.join(TESTS, "fixtures", "textures_uv_2017.skp")
         tex_uv_2021 = os.path.join(TESTS, "fixtures", "textures_uv_2021.skp")
-        # Hierarchy App::Part includes its Origin at z=0; merged compound spans the faces' own z=[1, 13] in.
-        tex_uv_hier_bounds_in = ((0.0, 62.0), (0.0, 32.0), (0.0, 13.0))
+        # The faces span z=[1, 13] in. FreeCAD 1.x also counts the hidden Origin of an App::Part,
+        # at z=0, in the bounds of the hierarchy; 26.3 does not.
+        origin_counts = int(App.Version()[0]) < 26
+        tex_uv_hier_bounds_in = ((0.0, 62.0), (0.0, 32.0), (0.0 if origin_counts else 1.0, 13.0))
         tex_uv_merged_bounds_in = ((0.0, 62.0), (0.0, 32.0), (1.0, 13.0))
 
         for ver_tag, uv_path in (("2017", tex_uv_2017), ("2021", tex_uv_2021)):

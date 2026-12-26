@@ -284,3 +284,108 @@ jobs:
           mkdir -p "$FREECAD_USER_DATA/Mod/OpenSKP"
           git archive HEAD | tar -x -C "$FREECAD_USER_DATA/Mod/OpenSKP"
           ${{ steps.locate.outputs.freecadcmd }} tests/test_registration.py
+
+  # The whole suite on FreeCAD 26.3 (Python 3.13), the current release, next to the 1.1.3
+  # jobs above. One step runs every test file and names each one that fails, so a new
+  # tests/test_*.py is picked up here by itself.
+  test-26-3:
+    name: test (FreeCAD 26.3)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache extracted FreeCAD
+        id: cache-freecad
+        uses: actions/cache@v4
+        with:
+          path: squashfs-root
+          key: freecad-26.3-linux-x86_64-extracted-v1
+
+      - name: Download and extract FreeCAD AppImage
+        if: steps.cache-freecad.outputs.cache-hit != 'true'
+        run: |
+          curl -fL -o freecad.AppImage             https://github.com/FreeCAD/FreeCAD/releases/download/26.3/FreeCAD_26.3-Linux-x86_64.AppImage
+          chmod +x freecad.AppImage
+          ./freecad.AppImage --appimage-extract >/dev/null
+          rm freecad.AppImage
+
+      - name: Locate freecadcmd
+        id: locate
+        run: |
+          FREECADCMD=$(find squashfs-root -type f -name 'freecadcmd' | head -1)
+          if [ -z "$FREECADCMD" ]; then
+            echo "::error::freecadcmd not found in extracted AppImage"
+            exit 1
+          fi
+          echo "freecadcmd=$FREECADCMD" >> "$GITHUB_OUTPUT"
+
+      - name: Install openskp and runtime dependencies
+        if: steps.cache-freecad.outputs.cache-hit != 'true'
+        run: |
+          cat > _pip_install.py <<'PYEOF'
+          from pip._internal.cli.main import main as _pip_main
+          raise SystemExit(_pip_main(["install", "--quiet", "openskp>=1.10.0"]))
+          PYEOF
+          ${{ steps.locate.outputs.freecadcmd }} _pip_install.py
+          rm _pip_install.py
+
+      - name: Install a virtual display
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb xauth libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0             libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-render-util0 libxcb-image0 libxcb-xinerama0 >/dev/null
+
+      - name: Run every headless test
+        env:
+          FREECADCMD: ${{ steps.locate.outputs.freecadcmd }}
+        run: |
+          # Older revisions that two tests compare with, as in the "test" job.
+          git fetch origin fd6eba50bbe5f3ccc48b3c4bcad1c7c776ed2943 --depth=1
+          git fetch origin a7544128e7f02476cfb0781029dc72001bf9003e --depth=1
+          "$FREECADCMD" --version
+          failed=""
+          for test in tests/test_*.py; do
+            # Needs an installed copy of the add-on; it has its own step below.
+            [ "$test" = tests/test_registration.py ] && continue
+            echo "::group::$test"
+            timeout 600 "$FREECADCMD" "$test" || failed="$failed $test"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then echo "::error::failed on FreeCAD 26.3:$failed"; exit 1; fi
+
+      - name: Run startup registration test
+        run: |
+          export FREECAD_USER_DATA="$RUNNER_TEMP/freecad-user"
+          mkdir -p "$FREECAD_USER_DATA/Mod/OpenSKP"
+          git archive HEAD | tar -x -C "$FREECAD_USER_DATA/Mod/OpenSKP"
+          ${{ steps.locate.outputs.freecadcmd }} tests/test_registration.py
+
+      - name: Run the GUI check
+        run: |
+          git fetch origin fd6eba50bbe5f3ccc48b3c4bcad1c7c776ed2943 --depth=1
+          export GUI_OUT="$RUNNER_TEMP/gui-out" GUI_TESTS_DIR="$GITHUB_WORKSPACE/tests"
+          xvfb-run -a -s "-screen 0 1600x1000x24" timeout 300 squashfs-root/AppRun             "$GITHUB_WORKSPACE/tests/gui_hierarchy.py" || true
+          if [ ! -f "$GUI_OUT/result.txt" ]; then echo "::error::the GUI check wrote no result"; exit 1; fi
+          cat "$GUI_OUT/result.txt"
+          head -1 "$GUI_OUT/result.txt" | grep -qx PASS
+
+      # The SketchUp page under Edit > Preferences > Import-Export (#57), in a fresh
+      # FreeCAD whose user data directory holds an installed copy of the add-on: FreeCAD
+      # must run freecad/openskp_importer/init_gui.py at startup for the page to exist.
+
+      - name: Preferences page, add-on installed
+        run: |
+          export FREECAD_USER_DATA="$RUNNER_TEMP/freecad-user-gui" GUI_OUT="$RUNNER_TEMP/gui-out"
+          mkdir -p "$FREECAD_USER_DATA/Mod/OpenSKP"
+          git archive HEAD | tar -x -C "$FREECAD_USER_DATA/Mod/OpenSKP"
+          xvfb-run -a -s "-screen 0 1600x1000x24" timeout 300 squashfs-root/AppRun "$GITHUB_WORKSPACE/tests/gui_preferences.py" || true
+          if [ ! -f "$GUI_OUT/preferences_result.txt" ]; then echo "::error::the preferences check wrote no result"; exit 1; fi
+          cat "$GUI_OUT/preferences_result.txt"
+          head -1 "$GUI_OUT/preferences_result.txt" | grep -qx PASS
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gui-26-3
+          path: ${{ runner.temp }}/gui-out/*.png
+          if-no-files-found: warn
