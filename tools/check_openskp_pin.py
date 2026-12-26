@@ -13,6 +13,8 @@ is not above the pin for any Python version FreeCAD ships.
 """
 import re
 import sys
+import time
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -24,6 +26,20 @@ URL = "https://raw.githubusercontent.com/FreeCAD/Addons/refs/heads/main/Data/Pyt
 
 def version(text):
     return tuple(int(part) for part in text.split("."))
+
+
+def fetch(url):
+    """The text at ``url``. GitHub sometimes answers 503 for a moment, so a
+    failed try is repeated twice."""
+    for wait in (5, 15, None):
+        try:
+            with urllib.request.urlopen(url, timeout=30) as response:  # noqa: S310 - fixed https URL
+                return response.read().decode("utf-8")
+        except (urllib.error.URLError, TimeoutError) as exc:
+            if wait is None:
+                raise
+            print(f"{url}: {exc}; trying again in {wait} s")
+            time.sleep(wait)
 
 
 def main():
@@ -45,8 +61,7 @@ def main():
 
     problems = []
     for py in PYTHONS:
-        with urllib.request.urlopen(URL.format(py), timeout=30) as response:  # noqa: S310 - fixed https URL
-            text = response.read().decode("utf-8")
+        text = fetch(URL.format(py))
         pin = re.search(r"^openskp==([\d.]+)\s*$", text, re.M | re.I)
         if pin is None:
             print(f"Python {py}: FreeCAD pins no openskp version")

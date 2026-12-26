@@ -8,7 +8,7 @@ Checks external PyPI ``openskp`` dependency handling (no ``vendor/`` copy):
 - missing ``openskp``, missing ``defusedxml`` (#62), or outdated ``openskp``
   (< 1.10.0) prints one clear message in FreeCAD's Report View with no traceback
   and creates no stray document in ``open()`` / ``insert()`` / ``export()``
-- public ``openskp.transforms`` wrappers match ``openskp._core`` matrix/point
+- public ``openskp.transforms`` wrappers match plain matrix/point
   helpers across rotations, non-uniform scale, shear, mirroring, and scale term
 - local ``_describe_image_format`` identifies all supported image headers
 """
@@ -256,9 +256,39 @@ def check_missing_dependency_and_version_errors():
     print("check_missing_dependency_and_version_errors: OK (missing openskp, defusedxml, combined, old/unknown version)")
 
 
+def check_only_public_openskp():
+    """The Addon Manager installs the openskp version FreeCAD pins, so a
+    private function could change without a release of this add-on
+    (openskp#896, FreeCAD/Addons#216)."""
+    import re
+
+    folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "freecad", "openskp_importer")
+    private = re.compile(r"openskp(\.\w+)*\._[a-z]|from openskp(\.\w+)* import .*\b_[a-z]"
+                         r"|openskp\.legacy|from openskp import .*\blegacy\b|\b_parsed\b")
+    for name in sorted(os.listdir(folder)):
+        if name.endswith(".py"):
+            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                for number, line in enumerate(f, 1):
+                    assert not private.search(line), f"{name}:{number} uses private openskp code: {line.strip()}"
+    print("check_only_public_openskp: OK")
+
+
 def check_public_transforms_parity():
     from freecad.openskp_importer import importer
-    from openskp import _core
+
+    def full(m):
+        """The 13 numbers of an instance matrix with the scale term applied."""
+        s = m[12] if len(m) > 12 else 1.0
+        return [v * s for v in m[:12]]
+
+    def apply(m, p):
+        m = full(m)
+        return tuple(sum(m[3 * r + c] * p[c] for c in range(3)) + m[9 + r] for r in range(3))
+
+    def product(ma, mb):
+        a, b = full(ma), full(mb)
+        linear = [sum(a[3 * r + k] * b[3 * k + c] for k in range(3)) for r in range(3) for c in range(3)]
+        return linear + list(apply(ma, b[9:12])) + [1.0]
 
     matrices = [
         [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
@@ -275,21 +305,21 @@ def check_public_transforms_parity():
     for m in matrices:
         for pt in pts:
             got = importer._transform_inch_point(pt, m)
-            want = _core.transform_point(pt, m)
+            want = apply(m, pt)
             for a, b in zip(got, want):
                 assert abs(a - b) <= 1e-12, f"transform mismatch for {m}: {got} != {want}"
 
     for ma in matrices:
         for mb in matrices:
             got = importer._multiply_m13(ma, mb)
-            want = _core.multiply_matrices(ma, mb)
+            want = product(ma, mb)
             assert len(got) == 13 and len(want) == 13
             for a, b in zip(got, want):
                 assert abs(a - b) <= 1e-11, f"multiply mismatch: {got} != {want}"
 
     assert importer._transform_inch_point((1, 2, 3), None) == (1.0, 2.0, 3.0)
-    assert importer._multiply_m13(None, matrices[5]) == _core.multiply_matrices(None, matrices[5])
-    assert importer._multiply_m13(matrices[5], None) == _core.multiply_matrices(matrices[5], None)
+    assert importer._multiply_m13(None, matrices[5]) == full(matrices[5]) + [1.0]
+    assert importer._multiply_m13(matrices[5], None) == full(matrices[5]) + [1.0]
     print("check_public_transforms_parity: OK")
 
 
@@ -319,6 +349,7 @@ def main():
     check_no_vendor_and_installed_openskp()
     check_parses_without_earcut()
     check_missing_dependency_and_version_errors()
+    check_only_public_openskp()
     check_public_transforms_parity()
     check_describe_image_format()
 

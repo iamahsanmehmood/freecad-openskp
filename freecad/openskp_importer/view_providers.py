@@ -359,7 +359,7 @@ class _TexturedViewProviderProxy:
 
     def _rebuild(self, fp, unplaced_shape=None, raw_uv=None, app_sig=None, store_sig=None):
         from pivy import coin
-        from openskp._face_groups import compute_face_uv, face_uv_basis
+        from openskp.transforms import compute_face_uv, face_uv_basis
 
         self._ensure_attrs()
         if not hasattr(self, "tex_root") or self.tex_root is None or fp is None:

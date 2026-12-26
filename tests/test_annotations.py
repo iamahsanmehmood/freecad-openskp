@@ -462,7 +462,6 @@ def check_exponential_merged_walk_and_cap(path):
     orig_parse = openskp.SkpFile.parse
 
     def build_binary_dag(skp_inst, base_model, depth, with_leaf_dim):
-        skp_inst._parsed = None
         base_model.root.texts.clear()
         base_model.root.dimensions.clear()
         base_model.dimensions.clear()

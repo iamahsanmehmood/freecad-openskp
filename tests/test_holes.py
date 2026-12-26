@@ -47,7 +47,7 @@ def definition_for(rings, curved=None):
             edges[eid] = SimpleNamespace(id=eid, v1_id=start, v2_id=end, curve_id=curved.get(ring_index))
             loop.append((eid, 1))
         loops.append(loop)
-    face = SimpleNamespace(id=1, loops=loops, material_id=None)
+    face = SimpleNamespace(id=1, loops=loops, material_id=None, layer_name="")
     definition = SimpleNamespace(name="Holes", faces={1: face}, vertices=vertices, edges=edges,
                                  instances=[], arcs={})
     return definition, face
