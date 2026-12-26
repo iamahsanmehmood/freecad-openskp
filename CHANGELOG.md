@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- refactor: the add-on uses only public openskp functions. It used to read textures, tags and dimensions through private ones, which a new openskp version could change without a release here. openskp has had the public ones since 1.10.0, which is already our minimum. Some SketchUp 2017 and 2018 files now show projected textures that were silently placed wrong before (openskp#896, FreeCAD/Addons#216)
+- refactor: the add-on uses only public openskp functions. It used to read textures, tags and dimensions through private ones, which a new openskp version could change without a release here. openskp has had the public ones since 1.10.0, which is already our minimum. In some SketchUp 2017 and 2018 files the direction of projected textures is now read; the old code found none and said nothing (openskp#896, FreeCAD/Addons#216)
 - ci: the tests run with the oldest openskp we support, the version FreeCAD's Addon Manager installs, and the newest one (FreeCAD/Addons#216)
 - feat: one warning at the end of an import or export names what could not be carried over, with the counts: loose lines, texts, dimensions and meshes on export; skipped faces, filled holes, single faces on a hidden tag (they show) and skipped annotations on import. Faces skipped inside sheared and mirrored copies are counted too. The README has a "Known limitations" section (FreeCAD/Addons#216)
 - fix(export): a tag hidden in SketchUp is written hidden; it used to come back visible (FreeCAD/Addons#216)
