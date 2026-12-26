@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- fix(export): an export that fails leaves an existing file as it was. The file used to be emptied before the new content was ready (FreeCAD/Addons#216)
+- fix(export): hidden objects inside a part stay out of the file, such as the box and the cylinder a cut was made from. They used to be written on top of the result. Content of a hidden SketchUp tag, and what is hidden in SketchUp itself, is still exported (FreeCAD/Addons#216)
+- fix(export): objects with the same name in two open documents no longer replace each other (FreeCAD/Addons#216)
+- fix(export): a link array writes every visible element at its own place and scale, not just one copy; a link to a scaled link keeps that scale (FreeCAD/Addons#216)
+
 ## [0.8.3] - 2026-12-21
 
 - fix(import): the layout is chosen by the components a model places, not by every component stored in the file. SketchUp keeps deleted components until Purge Unused is run, and those pushed smaller models into the merged layout, which needs far more memory when parts are placed many times. A file with 2,054 definitions of which 425 are placed now takes about 4 GB instead of 11 GB, and a quarter of the time (#79) (#84)
