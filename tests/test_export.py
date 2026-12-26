@@ -335,16 +335,10 @@ def _parse_face_signature(skp_path):
 
     skp = openskp.SkpFile.open(skp_path)
     model = skp.parse()
-    lmap = (getattr(skp, "_parsed", None) or {}).get("layer_id_to_name") or {}
     mat_names = {m.id: m.name for m in model.materials}
 
     def _ftag(face):
-        explicit = getattr(face, "layer_name", None)
-        if isinstance(explicit, str):
-            return explicit or "Layer0"
-        if face.layer in (None, 0, ""):
-            return "Layer0"
-        return lmap.get(face.layer, "Layer0")
+        return face.layer_name or "Layer0"
 
     def_triples = {}
     used_mats = set()
@@ -485,13 +479,12 @@ def test_garden_studio_round_trip_material_names_and_face_tags():
 
                 skp_rp = openskp.SkpFile.open(out_recolor_plain)
                 m_rp = skp_rp.parse()
-                rp_lmap = skp_rp._parsed.get("layer_id_to_name", {})
                 rp_names = sorted(m.name for m in m_rp.materials)
                 assert "Color_FF0000" in rp_names, rp_names
                 assert "Fascia" in rp_names, rp_names
                 # The sole Roof metal face was recoloured, so Roof metal is replaced by Color_FF0000
                 assert "Roof metal" not in rp_names, rp_names
-                assert {rp_lmap.get(f.layer) for f in m_rp.root.faces.values()} == {"Roof"}
+                assert {f.layer_name for f in m_rp.root.faces.values()} == {"Roof"}
 
                 # Whole-object single-colour edit (len(DiffuseColor) == 1) on Chair -> Color_00FF00
                 re_chair = re_by_label["Chair geometry"]
@@ -518,11 +511,10 @@ def test_garden_studio_round_trip_material_names_and_face_tags():
                 exporter.export([cabin_wrap], out_cabin_recolor)
                 skp_cb = openskp.SkpFile.open(out_cabin_recolor)
                 m_cb = skp_cb.parse()
-                cb_lmap = skp_cb._parsed.get("layer_id_to_name", {})
                 cb_names = sorted(m.name for m in m_cb.materials)
                 assert "Color_00FFFF" in cb_names and "Oak floor" not in cb_names, cb_names
                 assert "Glass" in cb_names and "Anthracite frame" in cb_names, cb_names
-                assert sum(1 for f in m_cb.root.faces.values() if cb_lmap.get(f.layer) == "Glazing") == 20
+                assert sum(1 for f in m_cb.root.faces.values() if f.layer_name == "Glazing") == 20
             finally:
                 App.GuiUp = orig_gui
         finally:
@@ -606,11 +598,10 @@ def test_face_metadata_solids_merged_and_stale_shape():
             exporter.export(list(doc_m.Objects), out_m)
             skp_m = openskp.SkpFile.open(out_m)
             mod_m = skp_m.parse()
-            lmap_m = skp_m._parsed.get("layer_id_to_name", {})
             mnames_m = {m.id: m.name for m in mod_m.materials}
             pairs_m = {}
             for f in mod_m.root.faces.values():
-                k = (mnames_m.get(f.material_id, ""), lmap_m.get(f.layer, "Layer0"))
+                k = (mnames_m.get(f.material_id, ""), f.layer_name or "Layer0")
                 pairs_m[k] = pairs_m.get(k, 0) + 1
             assert pairs_m == {("BrickWall", "Shell"): 5, ("WindowGlass", "Glazing"): 1}, pairs_m
         finally:

@@ -54,7 +54,7 @@ try:
     from freecad.openskp_importer import exporter, importer, textures  # noqa: E402
     import openskp  # noqa: E402
     from _synthetic import write_synthetic  # noqa: E402
-    from openskp._face_groups import compute_face_uv, face_uv_basis  # noqa: E402
+    from openskp.transforms import compute_face_uv, face_uv_basis  # noqa: E402
 except BaseException:
     _harness.die()
 

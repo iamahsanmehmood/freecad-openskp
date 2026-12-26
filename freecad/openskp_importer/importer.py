@@ -325,19 +325,6 @@ if _OPENSKP_LOAD_ERROR is not None:
     App.Console.PrintError(f"openskp: {_OPENSKP_LOAD_ERROR}\n")
     _REPORTED_OPENSKP_ERROR_AT_IMPORT = True
 
-def _m13_to_m16(m13):
-    """Converts a 13-element row-major SketchUp instance matrix (with trailing
-    scale factor at index 12) into the 16-element column-major 4x4 matrix
-    accepted by public ``openskp.transforms``."""
-    s = m13[12] if len(m13) > 12 else 1.0
-    m = [v * s for v in m13[:12]] if s != 1.0 else m13[:12]
-    return [
-        m[0], m[3], m[6], 0.0,
-        m[1], m[4], m[7], 0.0,
-        m[2], m[5], m[8], 0.0,
-        m[9], m[10], m[11], 1.0,
-    ]
-
 def _m16_to_m13(m16):
     """Converts a 16-element column-major 4x4 affine matrix returned by
     ``openskp.transforms`` back to the 13-element row-major instance format."""
@@ -352,13 +339,13 @@ def _m16_to_m13(m16):
 def _multiply_m13(parent, child):
     """Composes two 13-element SketchUp instance matrices using public
     ``openskp.transforms.multiply_matrices``."""
-    from openskp.transforms import multiply_matrices
+    from openskp.transforms import instance_matrix_to_4x4, multiply_matrices
 
     if not parent:
-        return _m16_to_m13(_m13_to_m16(child)) if child else child
+        return _m16_to_m13(instance_matrix_to_4x4(child)) if child else child
     if not child:
-        return _m16_to_m13(_m13_to_m16(parent))
-    return _m16_to_m13(multiply_matrices(_m13_to_m16(parent), _m13_to_m16(child)))
+        return _m16_to_m13(instance_matrix_to_4x4(parent))
+    return _m16_to_m13(multiply_matrices(instance_matrix_to_4x4(parent), instance_matrix_to_4x4(child)))
 
 def _is_type(obj, type_id):
     is_derived = getattr(obj, "isDerivedFrom", None)
@@ -535,19 +522,11 @@ def _resolve_face_material_name(face, model, inherited_material_id):
         return ""
     return str(mat_name)
 
-def _resolve_face_tag(face, layer_id_to_name):
+def _resolve_face_tag(face):
     """A face's own explicit SketchUp tag name, or ``""`` when it is on the
-    default tag (``None``, ``0``, or ``"Layer0"``)."""
-    explicit = getattr(face, "layer_name", None)
-    if isinstance(explicit, str):
-        return "" if (not explicit or explicit == "Layer0") else explicit
-    raw_layer = getattr(face, "layer", None)
-    if raw_layer is None or raw_layer == 0 or raw_layer == "":
-        return ""
-    if isinstance(raw_layer, str):
-        return "" if raw_layer == "Layer0" else raw_layer
-    name = (layer_id_to_name or {}).get(raw_layer, "")
-    return "" if (not name or name == "Layer0") else name
+    default tag."""
+    name = face.layer_name
+    return "" if name == "Layer0" else name
 
 def _nonplanar_triangles(points):
     """Triangulate a simple nonplanar loop, retaining its exact 3-D vertices.
@@ -1114,14 +1093,13 @@ def _group_smooth_faces(definition, model, inherited_material_id, tex_ctx=None):
     tex_sig_by_id = None
     if tex_ctx is not None:
         mat_to_key = tex_ctx["mat_id_to_key"]
-        projs = tex_ctx["face_projections"]
         tex_sig_by_id = {}
         for fid, face in faces_by_id.items():
             fm_id = face.material_id if face.material_id is not None else inherited_material_id
             bm_id = face.back_material_id if face.back_material_id is not None else inherited_material_id
             fk = mat_to_key.get(fm_id)
             bk = mat_to_key.get(bm_id)
-            fp_vec, bp_vec = projs.get(fid, (None, None))
+            fp_vec, bp_vec = face.uv_projection, face.uv_projection_back
             # Non-projected positioned per-facet UVs depend on each facet's own plane basis:
             # give each such facet a distinct token so it stays faceted with exact UVs.
             f_pos = ("pos", fid) if (fk is not None and face.uv_transform is not None and fp_vec is None) else (
@@ -1783,7 +1761,6 @@ def _build_own_geometry(
     openskp_mod = _require_openskp()
 
     tex_ctx = stats.get("_tex_ctx") if out_face_uvs is not None else None
-    layer_id_to_name = stats.get("_layer_id_to_name") or {}
     fit_curved = bool(stats.get("fit_curved_surfaces"))
     curve_edge_counts = None
     if fit_curved and getattr(definition, "arcs", None):
@@ -1821,7 +1798,7 @@ def _build_own_geometry(
                         _resolve_face_material_name(group_faces[0], model, inherited_material_id)
                     )
                 if out_face_tags is not None:
-                    out_face_tags.append(_resolve_face_tag(group_faces[0], layer_id_to_name))
+                    out_face_tags.append(_resolve_face_tag(group_faces[0]))
                 if tex_ctx is not None:
                     out_face_uvs.append(
                         _build_face_uv_record(
@@ -1893,7 +1870,7 @@ def _build_own_geometry(
                 mat_name = _resolve_face_material_name(face, model, inherited_material_id)
                 out_face_materials.extend([mat_name] * len(faces))
             if out_face_tags is not None:
-                face_tag = _resolve_face_tag(face, layer_id_to_name)
+                face_tag = _resolve_face_tag(face)
                 out_face_tags.extend([face_tag] * len(faces))
             if tex_ctx is not None:
                 for bf in faces:
@@ -2363,57 +2340,6 @@ def _draft_available():
 
 _MAX_IMPORTED_ANNOTATIONS = 2000
 
-def _vff_raw_5bcc_by_owner(filepath, skp_parsed):
-    """Reads ``5BCC`` linear-dimension records per owning definition from a
-    2021+ VFF ``model.dat`` so ``0x5BD1`` axis-constrained dimensions and
-    records with unresolved endpoints are detected per definition (#29)."""
-    import struct
-    import zipfile
-    from openskp import _core
-
-    if not filepath or not os.path.isfile(filepath):
-        return None
-    try:
-        with zipfile.ZipFile(filepath, "r") as zf:
-            md = zf.read("model.dat")
-    except Exception:
-        return None
-
-    defs_dict = (skp_parsed or {}).get("defs_dict") or {}
-    spans = _core._scan_definition_spans(md, defs_dict)
-    view = memoryview(md)
-    by_owner = {}
-    pos = 0
-    n = len(md)
-    while True:
-        j = md.find(b"\xcc\x5b", pos)
-        if j < 0:
-            break
-        pos = j + 1
-        if j + 6 > n:
-            continue
-        ln = struct.unpack_from("<I", md, j + 2)[0]
-        if ln < 40 or j + 6 + ln > n:
-            continue
-        body = _core._tlv_items(view[j + 6 : j + 6 + ln])
-        if not body:
-            continue
-        tags = [t for t, _ in body]
-        if 0x5BCD not in tags or 0x5BCE not in tags:
-            continue
-        owner = _core._owning_definition(spans, j)
-        owner_key = "ROOT" if owner is None else owner
-        xaxis = _core._tlv_find(body, 0x5BCF)
-        normal = _core._tlv_find(body, 0x5BD0)
-        axis_bytes = _core._tlv_find(body, 0x5BD1)
-        off_bytes = _core._tlv_find(body, 0x5BD2)
-        px_val = struct.unpack("<3d", xaxis) if xaxis and len(xaxis) == 24 else None
-        nm_val = struct.unpack("<3d", normal) if normal and len(normal) == 24 else None
-        off_val = struct.unpack("<d", off_bytes)[0] if off_bytes and len(off_bytes) == 8 else 0.0
-        axis_val = struct.unpack("<I", axis_bytes)[0] if axis_bytes and len(axis_bytes) == 4 else 0
-        by_owner.setdefault(owner_key, []).append((axis_val, (px_val, nm_val, off_val)))
-    return by_owner
-
 def _text_leader(t):
     """The leader of a text as SketchUp stores it: a vector, not a position.
     ``TextEntity.leader`` (openskp 1.8.0) and the older ``label_point`` hold
@@ -2563,17 +2489,15 @@ def _tag_dimension(dim, is_vff, extra=None):
                 setattr(wrapped, k, v)
     return wrapped
 
-def _extract_model_annotations(model, skp_parsed, filepath=None, stats=None):
+def _extract_model_annotations(model, filepath=None, stats=None):
     """Collects positioned texts and linear dimensions per definition (including
     ``model.root``) (#29)."""
     import zipfile
 
     is_vff = bool(filepath and os.path.isfile(filepath) and zipfile.is_zipfile(filepath))
-    vff_raw_by_owner = _vff_raw_5bcc_by_owner(filepath, skp_parsed) if is_vff else None
 
     by_def_id = {}
-    all_entries = [("ROOT", model.root), *list(model.definitions.items())]
-    for raw_key, defn in all_entries:
+    for defn in [model.root, *model.definitions.values()]:
         texts = []
         for t in getattr(defn, "texts", None) or ():
             if not (t.text or "").strip():
@@ -2585,59 +2509,23 @@ def _extract_model_annotations(model, skp_parsed, filepath=None, stats=None):
             texts.append(t)
 
         dims = []
-        resolved_dims = []
+        unresolved = defn.unresolved_dimension_count
         for d in getattr(defn, "dimensions", None) or ():
             if d.a is None or d.b is None:
-                if stats is not None:
-                    stats["dimensions_skipped_unresolved"] = stats.get("dimensions_skipped_unresolved", 0) + 1
+                unresolved += 1
                 continue
-            resolved_dims.append(d)
-
-        if vff_raw_by_owner is not None:
-            raw_list = vff_raw_by_owner.get(raw_key, ())
-            r_idx = 0
-            unresolved_here = 0
-            for d in resolved_dims:
-                sig = (
-                    tuple(d.plane_x) if d.plane_x is not None else None,
-                    tuple(d.normal) if d.normal is not None else None,
-                    float(d.offset or 0.0),
-                )
-                found = None
-                scan = r_idx
-                while scan < len(raw_list):
-                    if raw_list[scan][1] == sig:
-                        found = scan
-                        break
-                    scan += 1
-                if found is None and r_idx < len(raw_list):
-                    found = r_idx
-                axis_val = 0
-                if found is not None:
-                    unresolved_here += found - r_idx
-                    axis_val = raw_list[found][0]
-                    r_idx = found + 1
-                if (
-                    axis_val != 0
-                    and not hasattr(d, "measured_direction")
-                    and _is_vff_axis_misaligned(d.a, d.b, axis_val, d.plane_x, d.normal)
-                ) or _is_misaligned_constrained_dim(d, is_vff=True):
-                    if stats is not None:
-                        stats["constrained_dimensions_skipped"] = stats.get("constrained_dimensions_skipped", 0) + 1
-                    continue
-                dims.append(_tag_dimension(d, True))
-            unresolved_here += len(raw_list) - r_idx
-            if unresolved_here > 0 and stats is not None:
-                stats["dimensions_skipped_unresolved"] = (
-                    stats.get("dimensions_skipped_unresolved", 0) + unresolved_here
-                )
-        else:
-            for d in resolved_dims:
-                if _is_misaligned_constrained_dim(d, is_vff=is_vff):
-                    if stats is not None:
-                        stats["constrained_dimensions_skipped"] = stats.get("constrained_dimensions_skipped", 0) + 1
-                    continue
-                dims.append(_tag_dimension(d, is_vff))
+            if (
+                is_vff
+                and d.axis != 0
+                and not hasattr(d, "measured_direction")
+                and _is_vff_axis_misaligned(d.a, d.b, d.axis, d.plane_x, d.normal)
+            ) or _is_misaligned_constrained_dim(d, is_vff=is_vff):
+                if stats is not None:
+                    stats["constrained_dimensions_skipped"] = stats.get("constrained_dimensions_skipped", 0) + 1
+                continue
+            dims.append(_tag_dimension(d, is_vff))
+        if unresolved and stats is not None:
+            stats["dimensions_skipped_unresolved"] = stats.get("dimensions_skipped_unresolved", 0) + unresolved
 
         by_def_id[id(defn)] = (texts, dims)
 
@@ -2646,9 +2534,9 @@ def _extract_model_annotations(model, skp_parsed, filepath=None, stats=None):
 def _transform_inch_point(pt, m13):
     if m13 is None or len(m13) < 12:
         return (float(pt[0]), float(pt[1]), float(pt[2]))
-    from openskp.transforms import transform_point
+    from openskp.transforms import instance_matrix_to_4x4, transform_point
 
-    return transform_point(_m13_to_m16(m13), float(pt[0]), float(pt[1]), float(pt[2]))
+    return transform_point(instance_matrix_to_4x4(m13), float(pt[0]), float(pt[1]), float(pt[2]))
 
 def _transform_inch_vec(vec, m13):
     if m13 is None:
@@ -3200,7 +3088,7 @@ def _set_instance_name_property(obj, instance_name):
                         "The SketchUp instance name of this link; export writes it back")
     obj.SketchUpInstanceName = instance_name
 
-def _shown_faces_on_hidden_tags(model, layer_id_to_name):
+def _shown_faces_on_hidden_tags(model):
     """Faces that sit on a hidden tag themselves, not through the group or
     component holding them. FreeCAD has no visibility per face: they show."""
     hidden_tags = {layer.name for layer in model.layers if layer.hidden}
@@ -3210,7 +3098,7 @@ def _shown_faces_on_hidden_tags(model, layer_id_to_name):
         1
         for definition in [model.root, *model.definitions.values()]
         for face in definition.faces.values()
-        if not face.hidden and _resolve_face_tag(face, layer_id_to_name) in hidden_tags
+        if not face.hidden and _resolve_face_tag(face) in hidden_tags
     )
 
 _LOSS_COUNTERS = ("faces_skipped", "faces_holes_filled", "edge_runs_skipped")
@@ -3255,7 +3143,6 @@ class _HierarchyImport:
         title,
         assemblies=False,
         annotations=False,
-        skp_parsed=None,
         filepath=None,
         skip_unplaced=False,
     ):
@@ -3279,7 +3166,7 @@ class _HierarchyImport:
         if self.annotations:
             try:
                 self.annots_by_def = _extract_model_annotations(
-                    model, skp_parsed, filepath=filepath, stats=stats
+                    model, filepath=filepath, stats=stats
                 )
                 self.defs_with_annots = _build_subtree_has_annots(model, self.annots_by_def)
             except Exception as exc:
@@ -3606,7 +3493,6 @@ class _HierarchyImport:
                    "fit_curved_surfaces": self.stats.get("fit_curved_surfaces", False),
                    "face_arcs_built": 0, "cylinders_built": 0, "cones_built": 0,
                    "spheres_built": 0, "curved_groups_unfitted": 0,
-                   "_layer_id_to_name": self.stats.get("_layer_id_to_name") or {},
                    "_merged_face_meta_cache": self.stats.setdefault("_sheared_face_meta_cache", {})}
         if tex_ctx is not None:
             scratch["_tex_ctx"] = tex_ctx
@@ -4190,9 +4076,7 @@ def _import_skp_impl(
         except Exception:
             saved_gui_selection = None
 
-    skp_parsed = getattr(skp, "_parsed", None)
-    stats["_layer_id_to_name"] = (skp_parsed or {}).get("layer_id_to_name") or {}
-    stats["faces_on_hidden_tags"] = _shown_faces_on_hidden_tags(model, stats["_layer_id_to_name"])
+    stats["faces_on_hidden_tags"] = _shown_faces_on_hidden_tags(model)
 
     opened_tx = False
     if not _has_active_transaction(doc):
@@ -4201,7 +4085,7 @@ def _import_skp_impl(
 
     try:
         if textures:
-            stats["_tex_ctx"] = _prepare_model_textures(model, filepath, stats, doc=doc)
+            stats["_tex_ctx"] = _prepare_model_textures(model, stats, doc=doc)
         if merge:
             built = _import_merged(
                 doc,
@@ -4209,7 +4093,6 @@ def _import_skp_impl(
                 stats,
                 progress,
                 annotations=use_annotations,
-                skp_parsed=skp_parsed,
                 filepath=filepath,
             )
         else:
@@ -4224,7 +4107,6 @@ def _import_skp_impl(
                 title,
                 assemblies=use_assemblies,
                 annotations=use_annotations,
-                skp_parsed=skp_parsed,
                 filepath=filepath,
                 skip_unplaced=skip_unplaced,
             ).run()
@@ -4276,10 +4158,8 @@ def _import_skp_impl(
         stats.pop("_sheared_uv_cache", None)
         stats.pop("_merged_face_meta_cache", None)
         stats.pop("_sheared_face_meta_cache", None)
-        stats.pop("_layer_id_to_name", None)
         skp = None
         model = None
-        skp_parsed = None
         if progress is not None:
             progress.stop()
         if App.GuiUp and use_annotations:
@@ -4392,7 +4272,7 @@ def _import_skp_impl(
         )
     return doc
 
-def _import_merged(doc, model, stats, progress, annotations=False, skp_parsed=None, filepath=None):
+def _import_merged(doc, model, stats, progress, annotations=False, filepath=None):
     """One Part::Feature compound per distinct SketchUp layer/tag actually
     used by the file (walked through the full scene graph, definitions
     resolved and cached, each unique (definition, layer, paint) context
@@ -4468,7 +4348,7 @@ def _import_merged(doc, model, stats, progress, annotations=False, skp_parsed=No
     if annotations:
         try:
             annots_by_def = _extract_model_annotations(
-                model, skp_parsed, filepath=filepath, stats=stats
+                model, filepath=filepath, stats=stats
             )
             defs_with_annots = _build_subtree_has_annots(model, annots_by_def)
             annot_buckets: dict = {}
