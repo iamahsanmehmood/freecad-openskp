@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- feat: one warning at the end of an import or export names what could not be carried over, with the counts: loose lines, texts, dimensions and meshes on export; skipped faces, filled holes, single faces on a hidden tag (they show) and skipped annotations on import. Faces skipped inside sheared and mirrored copies are counted too. The README has a "Known limitations" section (FreeCAD/Addons#216)
+- fix(export): a tag hidden in SketchUp is written hidden; it used to come back visible (FreeCAD/Addons#216)
+
 ## [0.8.4] - 2026-12-26
 
 - fix(export): an export that fails leaves an existing file as it was. The file used to be emptied before the new content was ready (FreeCAD/Addons#216) (#90)

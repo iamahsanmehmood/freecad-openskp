@@ -308,7 +308,37 @@ Faces, loose lines, groups and components hidden in SketchUp itself (Edit > Hide
 into one more object per tag, labelled for example "Layer0 (hidden in
 SketchUp)", imported hidden.
 
-Geometry, layers, and materials now all carry over in both directions.
+A tag hidden in SketchUp and still hidden in FreeCAD is written hidden again.
+Faces, tags and materials carry over in both directions; the next section says
+what does not.
+
+## Known limitations
+
+When an import or export can't carry something over, one warning at the end
+names it with the count, for example `not everything was exported; left out: 3
+loose line(s) or arc(s), 2 text(s) or dimension(s)`. A file that loses nothing
+gives no warning.
+
+**Import**
+
+- A face FreeCAD can't build is skipped. When only its holes are the problem,
+  the face is kept with its holes filled.
+- Texts without a 3D position, dimensions tied to an axis their points don't
+  follow, and dimensions whose end points can't be found are skipped.
+- Texts and dimensions, textures, solids and curved surfaces are options; see
+  above.
+- Scenes, styles, section planes, guides and attributes are not imported, and
+  the import does not mention them.
+- A sheared copy holds all its tags in one object, so content on a hidden tag
+  shows there. Single faces on a hidden tag show too (the warning counts
+  them), and a tag that holds only such faces is written back visible.
+
+**Export**
+
+- Loose lines and arcs, texts, dimensions, meshes and point clouds are not
+  written. Lines that bound a face are.
+- Curved surfaces are written as flat triangles; SketchUp has no others.
+- SketchUp's own default tag (Untagged) is always written visible.
 
 ## Performance on large files — read this before importing a big model
 
