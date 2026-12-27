@@ -187,10 +187,7 @@ def _build_face_uv_record(face, brep_face, model, inherited_material_id, tex_ctx
     """Returns ``[front_entry, back_entry_or_None, flipped_int, skp_normal_or_None]``."""
     fm_id = face.material_id if face.material_id is not None else inherited_material_id
     bm_id = face.back_material_id if face.back_material_id is not None else inherited_material_id
-    fp_vec = getattr(face, "uv_projection", None)
-    bp_vec = getattr(face, "uv_projection_back", None)
-    if fp_vec is None and bp_vec is None:
-        fp_vec, bp_vec = tex_ctx["face_projections"].get(face.id, (None, None))
+    fp_vec, bp_vec = face.uv_projection, face.uv_projection_back
     fn = face.normal
     front_e = _build_face_side_uv_entry(fm_id, face.uv_transform, fp_vec, fn, model, tex_ctx, curved=curved)
     back_e = _build_face_side_uv_entry(bm_id, face.uv_transform_back, bp_vec, fn, model, tex_ctx, curved=curved)
@@ -739,151 +736,6 @@ def _decode_gl_texture_tuple(tex_id, raw_bytes, mat_info, doc_uid=None):
     _DECODED_GL_CACHE.put(ckey, res, len(gl_bytes), doc_uid=doc_uid)
     return res
 
-def _extract_face_projections(filepath, model):
-    """Returns ``{face_id: (front_proj_vec_or_None, back_proj_vec_or_None)}`` for
-    faces with projected/draped textures (#30):
-    - Uses ``Face.uv_projection`` / ``uv_projection_back`` directly if exposed
-      by a newer ``openskp`` release.
-    - Otherwise reads ``CFaceTextureCoords`` ``ks[9:12]`` / ``ks[21:24]`` in
-      classic pre-2021 files (only when ``uv_projected`` is set) and ``DC05``
-      ``1427``/``1627`` in 2021+ VFF ``model.dat`` (only when ``1027`` exists).
-    """
-    from openskp.model import Face
-
-    face_fields = getattr(Face, "__dataclass_fields__", {})
-    if "uv_projection" in face_fields:
-        out = {}
-        for defn in [model.root, *model.definitions.values()]:
-            for f in defn.faces.values():
-                fp = getattr(f, "uv_projection", None)
-                bp = getattr(f, "uv_projection_back", None)
-                if fp is not None or bp is not None:
-                    out[f.id] = (fp, bp)
-        return out
-
-    if not filepath or not os.path.isfile(filepath):
-        return {}
-
-    import struct
-    import zipfile
-
-    if zipfile.is_zipfile(filepath):
-        try:
-            with zipfile.ZipFile(filepath, "r") as zf:
-                zinfo = zf.getinfo("model.dat")
-                if zinfo.file_size > _MAX_PACK_TOTAL_BYTES:
-                    return {}
-                with zf.open(zinfo, "r") as zfh:
-                    md = zfh.read(_MAX_PACK_TOTAL_BYTES + 1)
-                if len(md) > _MAX_PACK_TOTAL_BYTES:
-                    return {}
-        except Exception:
-            return {}
-        if b"\x10\x27" not in md:
-            return {}
-        from openskp import _core
-
-        def _find_tlv(seq, tag_hex):
-            for t, body in seq:
-                if t == tag_hex:
-                    return body
-            return None
-
-        out = {}
-        pos = 0
-        n = len(md)
-        while True:
-            j = md.find(b"\xdc\x05", pos)
-            if j < 0:
-                break
-            pos = j + 1
-            if j + 12 > n:
-                continue
-            ln = struct.unpack_from("<I", md, j + 2)[0]
-            if ln < 20 or j + 6 + ln > n:
-                continue
-            dc_body = md[j + 6 : j + 6 + ln]
-            if dc_body[0:2] != b"\xde\x05" or b"\x10\x27" not in dc_body:
-                continue
-            de_len = struct.unpack_from("<I", dc_body, 2)[0]
-            if 6 + de_len > len(dc_body):
-                continue
-            f_id = _core.parse_var_int(dc_body, 6, de_len)
-            dd05 = _find_tlv(_core._tlv_flat(dc_body), "DD05")
-            b136 = _find_tlv(_core._tlv_flat(dd05), "B136") if dd05 else None
-            b236 = _find_tlv(_core._tlv_flat(b136), "B236") if b136 else None
-            t1027 = _find_tlv(_core._tlv_flat(b236), "1027") if b236 else None
-            if t1027 is None:
-                continue
-            sides = _core._tlv_flat(t1027)
-            p_vecs = []
-            for side_tag in ("1127", "1227"):
-                sbody = _find_tlv(sides, side_tag)
-                t1327 = _find_tlv(_core._tlv_flat(sbody), "1327") if sbody else None
-                pvec = None
-                if t1327 is not None:
-                    sub = _core._tlv_flat(t1327)
-                    t1427 = _find_tlv(sub, "1427")
-                    t1627 = _find_tlv(sub, "1627")
-                    flags = struct.unpack_from("<I", t1427, 0)[0] if t1427 and len(t1427) >= 4 else 0
-                    if (flags & 2) and t1627 and len(t1627) == 24:
-                        cand = struct.unpack("<3d", t1627)
-                        if cand[0] * cand[0] + cand[1] * cand[1] + cand[2] * cand[2] > 1e-18:
-                            pvec = cand
-                p_vecs.append(pvec)
-            if p_vecs[0] is not None or p_vecs[1] is not None:
-                out[f_id] = (p_vecs[0], p_vecs[1])
-        return out
-
-    has_any_proj = any(
-        getattr(f, "uv_projected", False) or getattr(f, "uv_projected_back", False)
-        for defn in [model.root, *model.definitions.values()]
-        for f in defn.faces.values()
-    )
-    if not has_any_proj:
-        return {}
-
-    try:
-        from openskp import legacy
-
-        orig_ftc = legacy._READERS.get("CFaceTextureCoords")
-        if orig_ftc is None:
-            return {}
-
-        def _ftc_with_proj(ar, r):
-            pos0 = r.pos
-            legacy._preamble(ar, r)
-            r.u32()
-            ks = r.f64s(24)
-            r.pos = pos0
-            res = orig_ftc(ar, r)
-            res["_front_proj_vec"] = tuple(ks[9:12]) if res.get("front_projected") else None
-            res["_back_proj_vec"] = tuple(ks[21:24]) if res.get("back_projected") else None
-            return res
-
-        raw_bytes = open(filepath, "rb").read()
-        legacy._READERS["CFaceTextureCoords"] = _ftc_with_proj
-        try:
-            ar, _root, _layers, _materials = legacy._walk(raw_bytes)
-        finally:
-            legacy._READERS["CFaceTextureCoords"] = orig_ftc
-
-        face_projs = {}
-        for s, ent in ar.slots.items():
-            if ent[0] == "obj" and ent[1] == "CFace" and isinstance(ent[2], dict):
-                attrs = ent[2].get("attrs")
-                if isinstance(attrs, dict):
-                    for _cn, cv in attrs.get("children", ()):
-                        if isinstance(cv, dict) and cv.get("k") == "ftc":
-                            fp = cv.get("_front_proj_vec")
-                            bp = cv.get("_back_proj_vec")
-                            if fp is not None or bp is not None:
-                                face_projs[s] = (fp, bp)
-        return face_projs
-    except Exception:
-        return {}
-    return {}
-
 def _describe_image_format(data, filename=""):
     """Returns a short format name for unreadable texture bytes (from header
     magic bytes, falling back to the filename extension)."""
@@ -911,7 +763,7 @@ def _describe_image_format(data, filename=""):
     )
     return ext.upper() if 0 < len(ext) <= 5 else "an unrecognized format"
 
-def _prepare_model_textures(model, filepath, stats, doc=None):
+def _prepare_model_textures(model, stats, doc=None):
     """Validates and deduplicates all textured materials referenced in ``model``
     once per import (`textures=True`, #30). Any unreadable or corrupt texture is
     counted in ``stats['textures_failed']`` and reported once without stopping
@@ -1001,13 +853,11 @@ def _prepare_model_textures(model, filepath, stats, doc=None):
     if failed_details:
         stats["_failed_texture_details"] = failed_details
 
-    face_projections = _extract_face_projections(filepath, model) if mat_entries else {}
     ctx = {
         "doc_uid": doc_uid,
         "tex_blobs": tex_blobs,
         "mat_entries": mat_entries,
         "mat_id_to_key": mat_id_to_key,
-        "face_projections": face_projections,
         "store_looked_up": False,
         "store_obj": None,
         "used_mats": {},

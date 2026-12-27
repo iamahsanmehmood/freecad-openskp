@@ -75,15 +75,19 @@ jobs:
       # freecadcmd runs works around that without needing a second, separate
       # python binary that may or may not exist at a guessable path.
       #
-      # Install openskp>=1.10.0 and its runtime dependencies from PyPI into
-      # FreeCAD's embedded interpreter, matching what the Addon Manager installs
-      # from package.xml.
+      # Install openskp and its runtime dependencies from PyPI into FreeCAD's
+      # embedded interpreter, on every run: the cached FreeCAD holds whatever
+      # version an earlier run left. This job tests the oldest openskp we
+      # support (MIN_OPENSKP_VERSION), "test (FreeCAD 26.3)" the version the
+      # Addon Manager installs, the GUI and registration jobs the newest one.
       - name: Install openskp and runtime dependencies
-        if: steps.cache-freecad.outputs.cache-hit != 'true'
         run: |
           cat > _pip_install.py <<'PYEOF'
           from pip._internal.cli.main import main as _pip_main
-          raise SystemExit(_pip_main(["install", "--quiet", "openskp>=1.10.0"]))
+          import re
+          source = open("freecad/openskp_importer/importer.py", encoding="utf-8").read()
+          oldest = ".".join(re.search(r"MIN_OPENSKP_VERSION = \((\d+), (\d+), (\d+)\)", source).groups())
+          raise SystemExit(_pip_main(["install", "openskp==" + oldest]))
           PYEOF
           ${{ steps.locate.outputs.freecadcmd }} _pip_install.py
           rm _pip_install.py
@@ -186,12 +190,11 @@ jobs:
           rm freecad.AppImage
 
       - name: Install openskp and runtime dependencies
-        if: steps.cache-freecad.outputs.cache-hit != 'true'
         run: |
           FREECADCMD=$(find squashfs-root -type f -name 'freecadcmd' | head -1)
           cat > _pip_install.py <<'PYEOF'
           from pip._internal.cli.main import main as _pip_main
-          raise SystemExit(_pip_main(["install", "--quiet", "openskp>=1.10.0"]))
+          raise SystemExit(_pip_main(["install", "--quiet", "--upgrade", "openskp"]))
           PYEOF
           "$FREECADCMD" _pip_install.py
           rm _pip_install.py
@@ -272,11 +275,10 @@ jobs:
           echo "freecadcmd=$FREECADCMD" >> "$GITHUB_OUTPUT"
 
       - name: Install openskp and runtime dependencies
-        if: steps.cache-freecad.outputs.cache-hit != 'true'
         run: |
           cat > _pip_install.py <<'PYEOF'
           from pip._internal.cli.main import main as _pip_main
-          raise SystemExit(_pip_main(["install", "--quiet", "openskp>=1.10.0"]))
+          raise SystemExit(_pip_main(["install", "--quiet", "--upgrade", "openskp"]))
           PYEOF
           ${{ steps.locate.outputs.freecadcmd }} _pip_install.py
           rm _pip_install.py
@@ -323,11 +325,13 @@ jobs:
           echo "freecadcmd=$FREECADCMD" >> "$GITHUB_OUTPUT"
 
       - name: Install openskp and runtime dependencies
-        if: steps.cache-freecad.outputs.cache-hit != 'true'
         run: |
           cat > _pip_install.py <<'PYEOF'
           from pip._internal.cli.main import main as _pip_main
-          raise SystemExit(_pip_main(["install", "--quiet", "openskp>=1.10.0"]))
+          import sys
+          URL = "https://raw.githubusercontent.com/FreeCAD/Addons/refs/heads/main/Data/Python/{}.{}/constraints.txt"
+          raise SystemExit(_pip_main([
+              "install", "--upgrade", "openskp", "--constraint", URL.format(*sys.version_info[:2])]))
           PYEOF
           ${{ steps.locate.outputs.freecadcmd }} _pip_install.py
           rm _pip_install.py

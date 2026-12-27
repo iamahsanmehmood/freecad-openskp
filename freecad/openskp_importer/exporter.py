@@ -910,7 +910,7 @@ def _register_export_object_faces(obj, builder, material_handle_by_key, used_mat
     ``Part::FeaturePython`` objects (#30, headless and GUI alike) and plain
     ``Part::Feature`` ``DiffuseColor`` objects."""
     import hashlib
-    from openskp._face_groups import compute_face_uv, face_uv_basis
+    from openskp.transforms import compute_face_uv, face_uv_basis
 
     doc_uid = _doc_uid(getattr(obj, "Document", None))
     shape = obj.Shape
